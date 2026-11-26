@@ -143,6 +143,7 @@ async function basic(over: Record<string, string> = {}) {
     caste_id: await masterId('castes', 'ब्राह्मण'),
     gender: 'Female',
     marital_status: 'Unmarried',
+    blood_group_id: await masterId('blood_groups', 'B_POS'),
     permanent_address: 'Kothrud, Pune',
     landmark: 'Near the bus stand',
     district_id: fx.districtId,
@@ -153,6 +154,10 @@ async function basic(over: Record<string, string> = {}) {
     disability_status: 'No',
     disability_type: '',
     disability_certificate_number: '',
+    bank_name: 'Bank of Maharashtra',
+    bank_branch_name: 'Kothrud, Pune',
+    bank_account_number: '60123456789',
+    bank_ifsc_code: 'MAHB0000123',
     ...over,
   };
 }
@@ -494,6 +499,36 @@ describe('EDP options', () => {
       await AppDataSource.query(`UPDATE "castes" SET "isActive" = true WHERE "id" = $1`, [casteId]);
     }
   });
+
+  /* Blood Group is a master, not a hard-coded list: the dropdown is whatever Master Management holds, active only. */
+  it('offers the Blood Groups master and refuses a value it no longer offers', async () => {
+    const bPos = await masterId('blood_groups', 'B_POS');
+    const res = await request(app).get(`${EDP}/options`);
+    /* The eight ABO / Rh groups the migration seeds (the order is the database's collation of the names). */
+    expect(res.body.data.blood_groups.map((g: { code: string }) => g.code).sort()).toEqual([
+      'AB_NEG',
+      'AB_POS',
+      'A_NEG',
+      'A_POS',
+      'B_NEG',
+      'B_POS',
+      'O_NEG',
+      'O_POS',
+    ]);
+    expect(res.body.data.blood_groups.find((g: { code: string }) => g.code === 'B_POS')).toMatchObject({ id: bPos, name: 'B+' });
+
+    await AppDataSource.query(`UPDATE "blood_groups" SET "isActive" = false WHERE "id" = $1`, [bPos]);
+    try {
+      const after = await request(app).get(`${EDP}/options`);
+      expect(after.body.data.blood_groups.map((g: { id: string }) => g.id)).not.toContain(bPos);
+      const token = await verifiedToken();
+      const refused = await step(token, 1, await basic({ blood_group_id: bPos }));
+      expect(refused.status).toBe(HTTP_STATUS.UNPROCESSABLE_ENTITY);
+      expect(refused.body.error.details).toEqual([{ field: 'body.blood_group_id', message: 'Blood group not found or inactive' }]);
+    } finally {
+      await AppDataSource.query(`UPDATE "blood_groups" SET "isActive" = true WHERE "id" = $1`, [bPos]);
+    }
+  });
 });
 
 describe('EDP form: three steps, saved for resuming', () => {
@@ -544,6 +579,28 @@ describe('EDP form: three steps, saved for resuming', () => {
     expect(res.body.error.details).toEqual([
       { field: 'body.aadhaar_number', message: 'A registration with this Aadhaar number already exists' },
     ]);
+  });
+
+  /* Banking Details, the section after Basic Details: checked on step 1 and kept with the rest of the form. */
+  it('checks the banking details and keeps them with the form', async () => {
+    const token = await verifiedToken();
+    const bad = await step(token, 1, await basic({ bank_name: 'A', bank_account_number: '12345', bank_ifsc_code: 'SBIN1001234' }));
+    expect(bad.status).toBe(HTTP_STATUS.UNPROCESSABLE_ENTITY);
+    expect((bad.body.error.details as { field: string; message: string }[]).map((d) => [d.field, d.message]).sort()).toEqual([
+      ['body.bank_account_number', 'Account number must be 9 to 18 digits'],
+      ['body.bank_ifsc_code', 'IFSC code must be 11 characters, e.g. SBIN0001234'],
+      ['body.bank_name', 'Bank name must be at least 2 characters'],
+    ]);
+
+    /* Spaces a passbook prints are dropped, and the IFSC is stored upper-case. */
+    const ok = await step(token, 1, await basic({ bank_account_number: '6012 3456 789', bank_ifsc_code: 'mahb0000123' }));
+    expect(ok.status).toBe(HTTP_STATUS.OK);
+    expect(ok.body.data.form).toMatchObject({
+      bank_name: 'Bank of Maharashtra',
+      bank_branch_name: 'Kothrud, Pune',
+      bank_account_number: '60123456789',
+      bank_ifsc_code: 'MAHB0000123',
+    });
   });
 
   it('needs every mandatory document before submitting, and no certificate barcode', async () => {
@@ -625,7 +682,9 @@ describe('EDP submission stays in the EDP system', () => {
       centre: 'Pune EDP Centre',
       district: 'Pune',
       technology: 'Web Design & Development',
+      blood_group: 'B+',
     });
+    expect(view.body.data.form).toMatchObject({ bank_name: 'Bank of Maharashtra', bank_ifsc_code: 'MAHB0000123' });
     expect(view.body.data).not.toHaveProperty('can_edit');
     expect(view.body.data.form.aadhaar_number).toBe('');
     expect(view.body.data.form.father_name).toBe('Suresh Jadhav');

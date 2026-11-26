@@ -1,9 +1,9 @@
 import type { EntityTarget } from 'typeorm';
-import { Caste, DocumentType, Education, Region, type MasterEntity } from './master.entity';
+import { BloodGroup, Caste, DocumentType, Education, Region, type MasterEntity } from './master.entity';
 
-export type MasterKey = 'region' | 'caste' | 'documentType' | 'education';
+export type MasterKey = 'region' | 'caste' | 'documentType' | 'education' | 'bloodGroup';
 
-/* Everything that differs between the four masters; service, routes, validation and OpenAPI are generated from this. */
+/* Everything that differs between the masters; service, routes, validation and OpenAPI are generated from this. */
 export interface MasterDefinition {
   key: MasterKey;
   entity: EntityTarget<MasterEntity>;
@@ -93,6 +93,25 @@ export const MASTERS: Record<MasterKey, MasterDefinition> = {
     /* Stored in students.educationQualification varchar(150). */
     nameMax: 150,
     referencedSql: studentFk('educationId'),
+  },
+  bloodGroup: {
+    key: 'bloodGroup',
+    entity: BloodGroup,
+    table: 'blood_groups',
+    path: 'blood-groups',
+    label: 'Blood group',
+    plural: 'Blood groups',
+    permission: 'blood-groups',
+    audit: 'master.blood-group',
+    codeMax: 20,
+    /* A+, O-, … — short by nature, with room for a spelt-out name; the column is varchar(150) like every master's. */
+    nameMax: 50,
+    /*
+     * In use by the student register (students.bloodGroupId) or by an EDP application, whose form values live in
+     * edp_applications.data as JSON (blood_group_id holds the id as text).
+     */
+    referencedSql: `SELECT 1 WHERE EXISTS (SELECT 1 FROM "students" WHERE "isDelete" = false AND "bloodGroupId" = $1::uuid)
+      OR EXISTS (SELECT 1 FROM "edp_applications" WHERE "isDelete" = false AND "data"->>'blood_group_id' = $1::text)`,
   },
 };
 

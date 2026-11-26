@@ -139,9 +139,20 @@ function pastDate(label: string) {
     });
 }
 
+/*
+ * Bank and branch name: letters, digits, spaces and the punctuation a bank's name carries ("HDFC Bank Ltd.",
+ * "M.G. Road & Camp (Pune)"), as the Centre master's name rule.
+ */
+const BANK_NAME_RE = /^[\p{L}\p{M}\d][\p{L}\p{M}\d .,'’()/&-]*$/u;
+const bankName = (label: string) =>
+  text(label, 150)
+    .refine((v) => v.length >= 2, `${label} must be at least 2 characters`)
+    .refine((v) => BANK_NAME_RE.test(v), `${label} may contain only letters, digits, spaces and . , ' ( ) / & -`);
+
 const basicExtra = z.object({
   gender: oneOf('Gender', EDP_GENDERS),
   marital_status: oneOf('Marital status', EDP_MARITAL_STATUSES),
+  blood_group_id: id('Blood group'),
   permanent_address: text('Permanent address', 500),
   landmark: optionalString('Landmark', 150),
   district_id: id('District'),
@@ -163,6 +174,23 @@ const basicExtra = z.object({
   disability_status: oneOf('Disability status', EDP_YES_NO),
   disability_type: optionalString('Disability type', 100),
   disability_certificate_number: optionalString('Disability certificate number', 50),
+  /* Banking Details: the account the programme's payments would reach. */
+  bank_name: bankName('Bank name'),
+  bank_branch_name: bankName('Branch name'),
+  /* Indian bank account numbers are 9–18 digits; spaces and dashes a passbook prints are allowed and dropped. */
+  bank_account_number: z
+    .string(req('Account number'))
+    .trim()
+    .min(1, 'Account number is required')
+    .transform((v) => v.replace(/[\s-]/g, ''))
+    .refine((v) => /^\d{9,18}$/.test(v), 'Account number must be 9 to 18 digits'),
+  /* IFSC: four letters, a zero, then six letters or digits, e.g. SBIN0001234. */
+  bank_ifsc_code: z
+    .string(req('IFSC code'))
+    .trim()
+    .toUpperCase()
+    .min(1, 'IFSC code is required')
+    .refine((v) => /^[A-Z]{4}0[A-Z0-9]{6}$/.test(v), 'IFSC code must be 11 characters, e.g. SBIN0001234'),
 });
 
 /* Rules across fields of step 1: details required only when they apply; alternates must differ from the primary ones. */

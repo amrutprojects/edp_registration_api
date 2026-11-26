@@ -64,6 +64,8 @@ export class Student extends AppBaseEntity {
    */
   @Column({ type: 'varchar', length: 20, nullable: true }) gender!: string | null;
   @Column({ type: 'varchar', length: 20, name: 'maritalStatus', nullable: true }) maritalStatus!: string | null;
+  /* Blood Groups master (migration 1798200000000); null for every record registered before the field existed. */
+  @Column({ type: 'uuid', name: 'bloodGroupId', nullable: true }) bloodGroupId!: string | null;
   @Column({ type: 'varchar', length: 500, name: 'permanentAddress', nullable: true }) permanentAddress!: string | null;
   @Column({ type: 'varchar', length: 150, nullable: true }) landmark!: string | null;
   @Column({ type: 'uuid', name: 'districtId', nullable: true }) districtId!: string | null;
@@ -74,6 +76,11 @@ export class Student extends AppBaseEntity {
   @Column({ type: 'boolean', name: 'disabilityStatus', nullable: true }) disabilityStatus!: boolean | null;
   @Column({ type: 'varchar', length: 100, name: 'disabilityType', nullable: true }) disabilityType!: string | null;
   @Column({ type: 'varchar', length: 50, name: 'disabilityCertificateNumber', nullable: true }) disabilityCertificateNumber!: string | null;
+  /* Banking Details of the EDP application form (migration 1798200000000); null for every earlier record. */
+  @Column({ type: 'varchar', length: 150, name: 'bankName', nullable: true }) bankName!: string | null;
+  @Column({ type: 'varchar', length: 150, name: 'bankBranchName', nullable: true }) bankBranchName!: string | null;
+  @Column({ type: 'varchar', length: 18, name: 'bankAccountNumber', nullable: true }) bankAccountNumber!: string | null;
+  @Column({ type: 'char', length: 11, name: 'bankIfscCode', nullable: true }) bankIfscCode!: string | null;
   @Column({ type: 'boolean', name: 'nameChanged', nullable: true }) nameChanged!: boolean | null;
   @Column({ type: 'uuid', name: 'centreId', nullable: true }) centreId!: string | null;
   @Column({ type: 'varchar', length: 150, name: 'qualificationName', nullable: true }) qualificationName!: string | null;
@@ -107,6 +114,7 @@ export type StudentProfile = Partial<
     Student,
     | 'gender'
     | 'maritalStatus'
+    | 'bloodGroupId'
     | 'permanentAddress'
     | 'landmark'
     | 'districtId'
@@ -117,6 +125,10 @@ export type StudentProfile = Partial<
     | 'disabilityStatus'
     | 'disabilityType'
     | 'disabilityCertificateNumber'
+    | 'bankName'
+    | 'bankBranchName'
+    | 'bankAccountNumber'
+    | 'bankIfscCode'
     | 'nameChanged'
     | 'centreId'
     | 'qualificationName'

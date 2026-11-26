@@ -112,6 +112,7 @@ function studentForm(s: Student): Form {
     education_id: s.educationId ?? '',
     gender: s.gender ?? '',
     marital_status: s.maritalStatus ?? '',
+    blood_group_id: s.bloodGroupId ?? '',
     permanent_address: s.permanentAddress ?? '',
     landmark: s.landmark ?? '',
     district_id: s.districtId ?? '',
@@ -122,6 +123,10 @@ function studentForm(s: Student): Form {
     disability_status: yesNo(s.disabilityStatus),
     disability_type: s.disabilityType ?? '',
     disability_certificate_number: s.disabilityCertificateNumber ?? '',
+    bank_name: s.bankName ?? '',
+    bank_branch_name: s.bankBranchName ?? '',
+    bank_account_number: s.bankAccountNumber ?? '',
+    bank_ifsc_code: s.bankIfscCode ?? '',
     centre_id: s.centreId ?? '',
     qualification_name: s.qualificationName ?? '',
     qualification_stream: s.qualificationStream ?? '',
@@ -184,8 +189,9 @@ async function referenceNames(form: Partial<Form>) {
             (SELECT "name" FROM "regions" WHERE "id" = $2) AS "region",
             (SELECT "name" FROM "educations" WHERE "id" = $3) AS "education",
             (SELECT "name" FROM "edp_centres" WHERE "id" = $4) AS "centre",
-            (SELECT "name" FROM "districts" WHERE "id" = $5) AS "district"`,
-    [id(form.caste_id), id(form.region_id), id(form.education_id), id(form.centre_id), id(form.district_id)],
+            (SELECT "name" FROM "districts" WHERE "id" = $5) AS "district",
+            (SELECT "name" FROM "blood_groups" WHERE "id" = $6) AS "blood_group"`,
+    [id(form.caste_id), id(form.region_id), id(form.education_id), id(form.centre_id), id(form.district_id), id(form.blood_group_id)],
   );
   return {
     caste: row.caste,
@@ -193,6 +199,7 @@ async function referenceNames(form: Partial<Form>) {
     education: row.education,
     centre: row.centre,
     district: row.district,
+    blood_group: row.blood_group,
     /* Typed, not a reference: shown as given. */
     taluka: form.taluka || null,
     religion: form.religion || null,
@@ -288,7 +295,8 @@ export const edpApplicationService = {
    */
   async options() {
     const masters = await mastersService.loadLookup();
-    const ref = (key: 'region' | 'caste' | 'education') => masters.list(key).map((r) => ({ id: r.id, code: r.code, name: r.name }));
+    const ref = (key: 'region' | 'caste' | 'education' | 'bloodGroup') =>
+      masters.list(key).map((r) => ({ id: r.id, code: r.code, name: r.name }));
     const districts: { id: string; name: string; code: string }[] = await AppDataSource.query(
       `SELECT "id", "name", "code" FROM "districts" WHERE "isActive" AND NOT "isDelete" ORDER BY "name" ASC, "id" ASC`,
     );
@@ -304,6 +312,8 @@ export const edpApplicationService = {
       help: await edpSettingsService.help(),
       genders: EDP_GENDERS,
       marital_statuses: EDP_MARITAL_STATUSES,
+      /* Blood Group: the master's active records, so the Admin panel's Master Management drives the dropdown. */
+      blood_groups: ref('bloodGroup'),
       districts,
       centres: await centreService.portalOptions(),
       grading_types: EDP_GRADING_TYPES,
@@ -460,6 +470,8 @@ export const edpApplicationService = {
     const values = (parsed.success ? parsed.data : {}) as Partial<Form>;
     if (parsed.success && step === 1) {
       if (!masters.byId('caste', values.caste_id!)) errors.push({ field: 'body.caste_id', message: 'Caste not found or inactive' });
+      if (!masters.byId('bloodGroup', values.blood_group_id!))
+        errors.push({ field: 'body.blood_group_id', message: 'Blood group not found or inactive' });
       const bidx = aadhaarBlindIndex(digitsOnly(values.aadhaar_number!));
       if (await aadhaarTaken(AppDataSource, bidx, p.id))
         errors.push({ field: 'body.aadhaar_number', message: 'A registration with this Aadhaar number already exists' });

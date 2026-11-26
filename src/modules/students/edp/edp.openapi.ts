@@ -72,6 +72,7 @@ const Options = z.object({
   ),
   genders: z.array(z.string()),
   marital_statuses: z.array(z.string()),
+  blood_groups: z.array(Ref).describe('Blood Groups master, active records only: the step 1 Blood Group dropdown'),
   districts: z.array(Ref),
   centres: z.array(Ref.extend({ district_name: z.string() })),
   grading_types: z.array(z.object({ code: z.string(), name: z.string() })),

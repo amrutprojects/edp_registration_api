@@ -86,6 +86,7 @@ import { ContactDistrictOfficesSwitch1797800000000 } from './1797800000000-Conta
 import { RemoveDemoWording1797900000000 } from './1797900000000-RemoveDemoWording';
 import { FooterPartnerNameBilingual1798000000000 } from './1798000000000-FooterPartnerNameBilingual';
 import { EdpTalukaFreeText1798100000000 } from './1798100000000-EdpTalukaFreeText';
+import { EdpBloodGroupBanking1798200000000 } from './1798200000000-EdpBloodGroupBanking';
 /* Explicit, ordered migration registry used by the DataSource and the TypeORM CLI. Append new migrations here. */
 export const MIGRATIONS = [
   InitialSchema1792000000000,
@@ -184,4 +185,5 @@ export const MIGRATIONS = [
   RemoveDemoWording1797900000000,
   FooterPartnerNameBilingual1798000000000,
   EdpTalukaFreeText1798100000000,
+  EdpBloodGroupBanking1798200000000,
 ];

@@ -104,7 +104,15 @@ export type MenuKey = keyof typeof MENUS;
 
 /* Menus whose visibility can be toggled per role: every gated menu plus Users & Roles and Masters. */
 /* Each master has its own sidebar item; keys equal the master permission prefixes. */
-export const VISIBILITY_MENUS: string[] = [...Object.keys(MENUS), 'users', 'regions', 'castes', 'document-types', 'education'];
+export const VISIBILITY_MENUS: string[] = [
+  ...Object.keys(MENUS),
+  'users',
+  'regions',
+  'castes',
+  'document-types',
+  'education',
+  'blood-groups',
+];
 
 const def = (code: string, name: string, description: string): PermissionDefinition => ({
   code,
@@ -123,7 +131,13 @@ export const MENU_PERMISSIONS: PermissionDefinition[] = (Object.keys(MENUS) as M
  * Reference-data masters (src/modules/masters): view, create, update, status (activate / deactivate) and delete.
  * Kept in step with MASTERS in the masters module (module code = its permission prefix).
  */
-const MASTER_MODULES = { regions: 'Regions', castes: 'Castes', 'document-types': 'Document Types', education: 'Education' } as const;
+const MASTER_MODULES = {
+  regions: 'Regions',
+  castes: 'Castes',
+  'document-types': 'Document Types',
+  education: 'Education',
+  'blood-groups': 'Blood Groups',
+} as const;
 const MASTER_ACTION_LABEL = { view: 'View', create: 'Add', update: 'Update', status: 'Activate / deactivate', delete: 'Delete' } as const;
 export const MASTER_PERMISSIONS: PermissionDefinition[] = Object.entries(MASTER_MODULES).flatMap(([module, label]) =>
   Object.entries(MASTER_ACTION_LABEL).map(([action, verb]) =>

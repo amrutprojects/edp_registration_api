@@ -2,7 +2,7 @@ import type { DataSource } from 'typeorm';
 import { CASTE_LIST, CENTRES, DOCUMENTS } from '../../modules/students/student.constants';
 
 /*
- * Reference data for the four masters. Idempotent: a row is inserted only when its code and name are both unused
+ * Reference data for the masters. Idempotent: a row is inserted only when its code and name are both unused
  * (ON CONFLICT DO NOTHING), so existing, edited, deactivated or soft-deleted records are never changed or revived.
  * Regions, castes and document types repeat the lists the Masters migration inserted, for databases created another way.
  */
@@ -30,6 +30,18 @@ const EDUCATIONS: [string, string][] = [
   ['MBA', 'MBA'],
   ['ME_MTECH', 'M.E. / M.Tech'],
   ['PG_OTHER', 'Other Post Graduate'],
+];
+
+/* The eight ABO / Rh groups (EdpBloodGroupBanking migration): the EDP form's Blood Group dropdown. */
+const BLOOD_GROUPS: [string, string][] = [
+  ['A_POS', 'A+'],
+  ['A_NEG', 'A-'],
+  ['B_POS', 'B+'],
+  ['B_NEG', 'B-'],
+  ['AB_POS', 'AB+'],
+  ['AB_NEG', 'AB-'],
+  ['O_POS', 'O+'],
+  ['O_NEG', 'O-'],
 ];
 
 /* Short names shown with some document types. */
@@ -83,6 +95,11 @@ export async function seedMasters(ds: DataSource): Promise<Record<string, number
       ds,
       'educations',
       EDUCATIONS.map(([code, name]) => ({ code, name })),
+    ),
+    bloodGroups: await insert(
+      ds,
+      'blood_groups',
+      BLOOD_GROUPS.map(([code, name]) => ({ code, name })),
     ),
   };
 }

@@ -62,6 +62,8 @@ export const EDP_MAIN_FIELDS = ['region_id', 'technology', 'education_id'] as co
 export const EDP_BASIC_EXTRA_FIELDS = [
   'gender',
   'marital_status',
+  /* Blood Groups master id (migration 1798200000000): the dropdown is the master's active records, nothing hard-coded. */
+  'blood_group_id',
   'permanent_address',
   'landmark',
   'district_id',
@@ -74,6 +76,12 @@ export const EDP_BASIC_EXTRA_FIELDS = [
   'disability_type',
   'disability_certificate_number',
 ] as const;
+
+/*
+ * Banking Details, the section after Basic Details on step 1 (migration 1798200000000). Added later than the rest of
+ * the form, so an application submitted before then simply carries none of these keys (nothing is backfilled).
+ */
+export const EDP_BANKING_FIELDS = ['bank_name', 'bank_branch_name', 'bank_account_number', 'bank_ifsc_code'] as const;
 export const EDP_MAIN_EXTRA_FIELDS = [
   'centre_id',
   'qualification_name',
@@ -86,7 +94,7 @@ export const EDP_MAIN_EXTRA_FIELDS = [
   'qualification_class',
 ] as const;
 
-export const EDP_STEP1_FIELDS = [...EDP_BASIC_FIELDS, ...EDP_BASIC_EXTRA_FIELDS] as const;
+export const EDP_STEP1_FIELDS = [...EDP_BASIC_FIELDS, ...EDP_BASIC_EXTRA_FIELDS, ...EDP_BANKING_FIELDS] as const;
 export const EDP_STEP2_FIELDS = [...EDP_MAIN_FIELDS, ...EDP_MAIN_EXTRA_FIELDS] as const;
 export const EDP_FORM_FIELDS = [...EDP_STEP1_FIELDS, ...EDP_STEP2_FIELDS] as const;
 export type EdpFormField = (typeof EDP_FORM_FIELDS)[number];

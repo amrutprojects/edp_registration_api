@@ -42,7 +42,7 @@ const KEEP_ON_RESET = new Set([
   /* Masters group / LMS reference lists seeded by migrations. */
   'training_centre_types', 'technology_tracks',
   /* Generic masters seeded by the Masters migration (src/modules/masters). */
-  'regions', 'castes', 'document_types', 'educations',
+  'regions', 'castes', 'document_types', 'educations', 'blood_groups',
   /* Website content seeded by the CMS migrations. */
   'programme_module_settings', 'programme_modules', 'programme_elective_domains', 'footer_settings', 'footer_sections', 'footer_links', 'faqs',
   'eligibility_page_settings', 'eligibility_items', 'programme_highlight', 'programme_highlight_objectives',

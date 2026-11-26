@@ -12,6 +12,7 @@ import { buildMasterLookup } from '../../../src/modules/masters';
 import { CASTES, CENTRES, DOCUMENTS, IMPORT_COLUMNS } from '../../../src/modules/students/student.constants';
 import { headerKey, ImportFileError, parseImportFile } from '../../../src/modules/students/import/file-parser';
 import { buildGeographyLookup } from '../../../src/modules/students/import/geography';
+import { TEST_BLOOD_GROUPS } from '../../helpers/masters';
 import { parseScore, parseSourceTimestamp, validateRow } from '../../../src/modules/students/import/row-validator';
 import { withVerhoeffDigit } from '../../../src/modules/students/aadhaar';
 import {
@@ -30,6 +31,7 @@ const masters = buildMasterLookup({
   caste: CASTES.map((name, i) => ({ id: id(), code: `C${String(i + 1).padStart(2, '0')}`, name })),
   education: ['HSC', 'Graduate'].map((name, i) => ({ id: id(), code: `E${i + 1}`, name })),
   documentType: DOCUMENTS.map((d) => ({ id: id(), code: d.key, name: d.label, isMandatory: d.required })),
+  bloodGroup: TEST_BLOOD_GROUPS.map(([code, name]) => ({ id: id(), code, name })),
 });
 /* Geography masters (CMS districts / talukas) in English, as the CMS holds them; the export writes Marathi. */
 const PUNE = { id: id(), code: 'PUN', name: 'Pune' };
