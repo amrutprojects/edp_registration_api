@@ -86,6 +86,12 @@ export const EDP_MAIN_EXTRA_FIELDS = [
   'centre_id',
   'qualification_name',
   'qualification_stream',
+  /*
+   * College Name, typed by the candidate (optional). Added after the portal went live: an application saved before then
+   * carries no such key and reads as '' (nothing is backfilled, it is never null). The tracking panel's College Name
+   * filter lists the names candidates typed.
+   */
+  'college_name',
   'qualification_board',
   'qualification_completed_on',
   'grading_type',

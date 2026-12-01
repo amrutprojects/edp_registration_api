@@ -344,10 +344,27 @@ documentEndpoint({
 });
 documentEndpoint({
   method: 'get',
+  path: '/edp/manage/filters',
+  tag: manageTag,
+  summary: "Choices of the Applications list's filters",
+  description: `${adminAuth} College names are those candidates typed, blank ones left out, each once regardless of capitals and extra spaces, A–Z.`,
+  permission: null,
+  response: envelope(
+    z.object({
+      districts: z.array(z.object({ id: z.string().uuid(), name: z.string() })),
+      categories: z.array(z.object({ id: z.string().uuid(), name: z.string() })),
+      technologies: z.array(z.object({ code: z.string(), name: z.string() })),
+      centres: z.array(z.object({ id: z.string().uuid(), name: z.string() })),
+      colleges: z.array(z.string()),
+    }),
+  ),
+});
+documentEndpoint({
+  method: 'get',
   path: '/edp/manage/applicants',
   tag: manageTag,
   summary: 'Every portal account with its stage and step dates (newest first)',
-  description: adminAuth,
+  description: `${adminAuth} The filters (name, mobile, district_id, caste_id, technology, centre_id, college) combine and are applied before paging.`,
   permission: null,
   request: { query: manageListQuery },
   response: pagedEnvelope(

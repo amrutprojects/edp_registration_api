@@ -208,11 +208,23 @@ function basicRules(v: z.infer<typeof basicExtra> & { mobile_number?: string; em
     issue('alternate_email', 'Alternate email must be different from the email address');
 }
 
+/* Trimmed, every run of spaces / tabs / line breaks made one space: "ABC   College " is kept as "ABC College". */
+export const collapseSpaces = (v: string) => v.trim().replace(/\s+/g, ' ');
+
+/* College Name: optional free text (an application from before this field existed has none). */
+const collegeName = z
+  .string({ invalid_type_error: 'College name must be text' })
+  .transform(collapseSpaces)
+  .pipe(z.string().max(200, 'College name must be at most 200 characters'))
+  .refine((v) => !hasControlChars(v), 'College name contains characters that cannot be saved')
+  .optional();
+
 const SCORE_RE = /^\d{1,3}(\.\d{1,2})?$/;
 const mainExtra = z.object({
   centre_id: id('Center name'),
   qualification_name: text('Name of qualification', 150),
   qualification_stream: text('Subject / stream / branch', 150),
+  college_name: collegeName,
   qualification_board: text('Board / university name', 200),
   qualification_completed_on: pastDate('Date of qualification completion'),
   grading_type: oneOf(
@@ -294,10 +306,52 @@ export type SubmitBody = z.infer<typeof submitBody>;
 
 const FOLLOW_UP_CODES = Object.keys(EDP_FOLLOW_UP_STATUS) as [EdpFollowUpStatus, ...EdpFollowUpStatus[]];
 
+/* A blank filter is the same as none (?district_id= from a cleared dropdown). */
+const blankAsMissing = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+const filterText = (label: string, max: number) =>
+  z.preprocess(
+    blankAsMissing,
+    z
+      .string({ invalid_type_error: `${label} must be text` })
+      .transform(collapseSpaces)
+      .pipe(z.string().max(max, `${label} must be at most ${max} characters`))
+      .optional(),
+  );
+const filterId = (label: string) =>
+  z.preprocess(blankAsMissing, z.string().trim().uuid(`Choose a valid ${label.toLowerCase()}`).toLowerCase().optional());
+
+/*
+ * The Applications list. Every filter is optional and they combine (AND); the server applies them before paging, so the
+ * page and the total count are of the matching students only. name and mobile match a part; district_id, caste_id
+ * (Category), technology (track code) and centre_id are exact; college matches a College Name typed by candidates,
+ * ignoring capitals and extra spaces (GET /edp/manage/filters lists them).
+ */
 export const manageListQuery = listQuerySchema(['createdAt'] as const).extend({
   stage: z.enum(Object.keys(EDP_STAGES) as [EdpStage, ...EdpStage[]]).optional(),
   /* Current follow-up status; NONE = not followed up yet. */
   follow_up: z.enum([...FOLLOW_UP_CODES, 'NONE']).optional(),
+  name: filterText('Name', 100),
+  mobile: z.preprocess(
+    blankAsMissing,
+    z
+      .string({ invalid_type_error: 'Mobile number must be text' })
+      /* Digits only; a whole number pasted with +91 or 0 in front is the ten digits after it. */
+      .transform((v) => v.replace(/\D/g, '').replace(/^(?:91|0)(?=\d{10}$)/, ''))
+      .pipe(z.string().min(1, 'Mobile number must contain digits').max(15, 'Mobile number must be at most 15 digits'))
+      .optional(),
+  ),
+  district_id: filterId('District'),
+  caste_id: filterId('Category'),
+  technology: z.preprocess(
+    blankAsMissing,
+    z
+      .string()
+      .trim()
+      .refine((v) => TRACKS.some((t) => t.code === v), 'Choose a technology from the list')
+      .optional(),
+  ),
+  centre_id: filterId('Centre'),
+  college: filterText('College name', 200),
 });
 export type ManageListQuery = z.infer<typeof manageListQuery>;
 

@@ -77,6 +77,8 @@ edpRouter.post('/application/submit', requireEdpStudent, validateRequest({ body:
 edpRouter.post('/manage/auth/login', edpLimiter, validateRequest({ body: loginBody }), c.manageLogin);
 edpRouter.get('/manage/me', requireEdpAdmin, c.manageMe);
 edpRouter.get('/manage/summary', requireEdpAdmin, c.manageSummary);
+/* The choices of the Applications list's filters (District, Category, Technology, Centre, College Name). */
+edpRouter.get('/manage/filters', requireEdpAdmin, c.manageFilters);
 edpRouter.get('/manage/applicants', requireEdpAdmin, validateRequest({ query: manageListQuery }), c.manageList);
 edpRouter.get('/manage/applicants/:id', requireEdpAdmin, validateRequest({ params: applicantParams }), c.manageApplicant);
 edpRouter.get(

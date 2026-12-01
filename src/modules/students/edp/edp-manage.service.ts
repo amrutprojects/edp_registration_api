@@ -5,6 +5,8 @@ import { AppDataSource } from '../../../config/database.config';
 import { AppError } from '../../../shared/errors/app-error';
 import { buildMeta, likePattern, toSkipTake } from '../../../shared/utils/pagination';
 import { auditService } from '../../audit';
+import { mastersService } from '../../masters';
+import { TRACKS } from '../student.constants';
 import { EDP_FOLLOW_UP_STATUS, EDP_STAGES, type EdpFollowUpStatus, type EdpStage } from './edp.constants';
 import { EdpAccount, EdpAdmin, EdpFollowUp } from './edp.entities';
 import { signEdpToken } from './edp.security';
@@ -44,7 +46,53 @@ const FROM = `FROM "edp_accounts" a
   ) fu ON true
   WHERE a."isDelete" = false`;
 
-const followUpDto = (f: { status: string; note: string | null; createdAt: Date; byName: string | null }) => ({
+/*
+ * A form value of the student as the panel shows it: from the application, or for a form submitted before migration
+ * 1795600000000 (copied into the student register, no registration ID of its own) from the student register. A value
+ * that was never given (a key added to the form later, a blank answer) is NULL, so it matches no chosen filter.
+ */
+const LEGACY = `(p."status" = 'SUBMITTED' AND p."registrationCode" IS NULL AND s."id" IS NOT NULL)`;
+const formValue = (key: string, studentColumn: string) =>
+  `(CASE WHEN ${LEGACY} THEN ${studentColumn} ELSE nullif(btrim(p."data" ->> '${key}'), '') END)`;
+/* College Name compared without regard to capitals and extra spaces: "ABC  college " is "abc college". */
+const collegeKey = (sql: string) => `lower(regexp_replace(btrim(${sql}), '[[:space:]]+', ' ', 'g'))`;
+const FILTER_VALUE = {
+  district: `lower(${formValue('district_id', 's."districtId"::text')})`,
+  caste: `lower(${formValue('caste_id', 's."casteId"::text')})`,
+  technology: formValue('technology', 's."trackCode"'),
+  centre: `lower(${formValue('centre_id', 's."centreId"::text')})`,
+  /* The student register has no College Name. */
+  college: collegeKey(formValue('college_name', 'NULL')),
+};
+const FULL_NAME = `(a."firstName" || ' ' || coalesce(a."middleName" || ' ', '') || a."lastName")`;
+const SHORT_NAME = `(a."firstName" || ' ' || a."lastName")`;
+
+/* The list's search and filters as SQL conditions (each starting with AND), their values added to `params`. */
+function listConditions(q: ManageListQuery, params: unknown[]): string {
+  const add = (v: unknown) => `$${params.push(v)}`;
+  let where = '';
+  if (q.search) {
+    const n = add(likePattern(q.search.trim()));
+    where += ` AND (${FULL_NAME} ILIKE ${n} OR ${SHORT_NAME} ILIKE ${n} OR a."email" ILIKE ${n}
+      OR a."mobile" LIKE ${n} OR p."registrationCode" ILIKE ${n} OR s."code" ILIKE ${n})`;
+  }
+  if (q.stage) where += ` AND ${STAGE_SQL} = ${add(q.stage)}`;
+  if (q.follow_up === 'NONE') where += ` AND fu."status" IS NULL`;
+  else if (q.follow_up) where += ` AND fu."status" = ${add(q.follow_up)}`;
+  if (q.name) {
+    const n = add(likePattern(q.name));
+    where += ` AND (${FULL_NAME} ILIKE ${n} OR ${SHORT_NAME} ILIKE ${n})`;
+  }
+  if (q.mobile) where += ` AND a."mobile" LIKE ${add(likePattern(q.mobile))}`;
+  if (q.district_id) where += ` AND ${FILTER_VALUE.district} = ${add(q.district_id)}`;
+  if (q.caste_id) where += ` AND ${FILTER_VALUE.caste} = ${add(q.caste_id)}`;
+  if (q.technology) where += ` AND ${FILTER_VALUE.technology} = ${add(q.technology)}`;
+  if (q.centre_id) where += ` AND ${FILTER_VALUE.centre} = ${add(q.centre_id)}`;
+  if (q.college) where += ` AND ${FILTER_VALUE.college} = ${collegeKey(`${add(q.college)}::text`)}`;
+  return where;
+}
+
+const followUpDto = (f:{ status: string; note: string | null; createdAt: Date; byName: string | null }) => ({
   status: f.status as EdpFollowUpStatus,
   status_label: EDP_FOLLOW_UP_STATUS[f.status as EdpFollowUpStatus],
   note: f.note,
@@ -192,25 +240,51 @@ export const edpManageService = {
     return this.followUps(accountId);
   },
 
-  /* Every account, newest first: contact details, stage and the dates of each step; search by name, email or mobile. */
+  /*
+   * The choices of the Applications list's filters. District, Category, Technology and Centre are the masters' (a
+   * deactivated centre stays: students may have chosen it). College Name: every name candidates typed on a form the panel
+   * lists, blank ones left out, once each however it was capitalised or spaced (shown as most candidates wrote it),
+   * A–Z. Its value is the name itself; the list matches it the same way.
+   */
+  async filters() {
+    const masters = await mastersService.loadLookup();
+    const [districts, centres, colleges] = await Promise.all([
+      AppDataSource.query(
+        `SELECT "id", "name" FROM "districts" WHERE "isActive" AND NOT "isDelete" ORDER BY lower("name"), "id"`,
+      ) as Promise<{ id: string; name: string }[]>,
+      AppDataSource.query(
+        `SELECT "id", "name" FROM "edp_centres" WHERE NOT "isDelete" ORDER BY lower("name"), "id"`,
+      ) as Promise<{ id: string; name: string }[]>,
+      AppDataSource.query(
+        `SELECT DISTINCT ON ("key") "name" FROM (
+           SELECT lower(v."name") AS "key", v."name", count(*) AS "n"
+           FROM (
+             SELECT regexp_replace(btrim(p."data" ->> 'college_name'), '[[:space:]]+', ' ', 'g') AS "name"
+             FROM "edp_accounts" a JOIN "edp_applications" p ON p."accountId" = a."id" AND p."isDelete" = false
+             WHERE a."isDelete" = false
+           ) v
+           WHERE v."name" <> ''
+           GROUP BY 1, 2
+         ) g
+         ORDER BY "key", "n" DESC, "name"`,
+      ) as Promise<{ name: string }[]>,
+    ]);
+    return {
+      districts,
+      categories: masters.list('caste').map((c) => ({ id: c.id, name: c.name })),
+      technologies: TRACKS.map((t) => ({ code: t.code, name: t.name })),
+      centres,
+      colleges: colleges.map((c) => c.name),
+    };
+  },
+
+  /*
+   * Every account, newest first: contact details, stage and the dates of each step. Search (name, email, mobile,
+   * registration ID) and the filters (listConditions) are applied here, before paging: total counts every match.
+   */
   async list(q: ManageListQuery) {
     const params: unknown[] = [];
-    let where = '';
-    if (q.search) {
-      params.push(likePattern(q.search.trim()));
-      where += ` AND ((a."firstName" || ' ' || coalesce(a."middleName" || ' ', '') || a."lastName") ILIKE $${params.length}
-        OR (a."firstName" || ' ' || a."lastName") ILIKE $${params.length} OR a."email" ILIKE $${params.length}
-        OR a."mobile" LIKE $${params.length} OR p."registrationCode" ILIKE $${params.length} OR s."code" ILIKE $${params.length})`;
-    }
-    if (q.stage) {
-      params.push(q.stage);
-      where += ` AND ${STAGE_SQL} = $${params.length}`;
-    }
-    if (q.follow_up === 'NONE') where += ` AND fu."status" IS NULL`;
-    else if (q.follow_up) {
-      params.push(q.follow_up);
-      where += ` AND fu."status" = $${params.length}`;
-    }
+    const where = listConditions(q, params);
     const [{ total }]: { total: number }[] = await AppDataSource.query(`SELECT count(*)::int AS "total" ${FROM}${where}`, params);
     const { skip, take } = toSkipTake(q);
     const rows: Row[] = await AppDataSource.query(

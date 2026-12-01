@@ -130,6 +130,8 @@ function studentForm(s: Student): Form {
     centre_id: s.centreId ?? '',
     qualification_name: s.qualificationName ?? '',
     qualification_stream: s.qualificationStream ?? '',
+    /* The student register has no College Name: a form copied there before the field existed shows none. */
+    college_name: '',
     qualification_board: s.qualificationBoard ?? '',
     qualification_completed_on: s.qualificationCompletedOn ?? '',
     grading_type: s.gradingType ?? '',

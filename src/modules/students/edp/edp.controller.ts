@@ -109,6 +109,9 @@ export const edpController = {
   manageSummary: asyncHandler(async (_req: Request, res: Response) => {
     ApiResponse.ok(res, await edpManageService.summary());
   }),
+  manageFilters: asyncHandler(async (_req: Request, res: Response) => {
+    ApiResponse.ok(res, await edpManageService.filters());
+  }),
   manageList: asyncHandler(async (req: Request, res: Response) => {
     const { items, meta } = await edpManageService.list(query<ManageListQuery>(req));
     ApiResponse.ok(res, items, undefined, meta);
