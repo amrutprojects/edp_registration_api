@@ -1,0 +1,755 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { one, pool, rows } from '../../src/db/pool';
+import { closeDatabase, resetDatabase } from '../helpers/db';
+import {
+  districtId,
+  makeAccount,
+  makeApplication,
+  makeBatch,
+  makeCentre,
+  makePanelUser,
+  optionId,
+  type TestApplication,
+  type TestPanelUser,
+} from '../helpers/factory';
+import {
+  applicationRow,
+  audits,
+  detailsOf,
+  eventsOf,
+  fieldsOf,
+  get,
+  patch,
+  post,
+  put,
+  setBatchSize,
+  UNKNOWN_ID,
+} from './helpers';
+import { FINAL_VERIFIED } from '../../src/modules/panel/common';
+
+let admin: TestPanelUser;
+let viewer: TestPanelUser;
+let centre: string;
+beforeEach(async () => {
+  await resetDatabase();
+  admin = await makePanelUser('ADMIN', { name: 'Program Verifier' });
+  viewer = await makePanelUser('VIEWER');
+  centre = await makeCentre({ name: 'Nashik Center', code: 'NC-1' });
+});
+afterAll(closeDatabase);
+
+let n = 0;
+const create = async (ids: string[], over: object = {}, token = admin.token) =>
+  post('/manage/batches', token, { name: 'New batch ' + ++n, centre_id: centre, ids, technology: await optionId('TECHNOLOGY', 'T01'), ...over });
+const change = (id: string, body: object, token = admin.token) => patch(`/manage/batches/${id}`, token, body);
+const waiting = (o: Partial<Parameters<typeof makeApplication>[1]> = {}) => makeApplication('FINAL_VERIFIED', { centre, by: admin, ...o });
+const idsOf = (list: TestApplication[]) => list.map((a) => a.student.id);
+const refusal = (res: Awaited<ReturnType<typeof create>>) => [res.status, res.body.message];
+const batches = async () => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM batches`))!.n;
+
+const BATCH_KEYS = [
+  'run',
+  'id',
+  'code',
+  'name',
+  'centre',
+  'district',
+  'students',
+  'size',
+  'other_centre',
+  'start_date',
+  'end_date',
+  'delivery_mode',
+  'technology',
+  'created_at',
+  'created_by',
+  'updated_at',
+  'updated_by',
+].sort();
+
+describe('POST /manage/batches', () => {
+  it('makes a batch of exactly the batch size of final verified students', async () => {
+    await setBatchSize(2);
+    const other = await makeCentre({ name: 'Other Center' });
+    const a = await waiting({ account: { first_name: 'Zoya', last_name: 'Adhav' } });
+    const b = await waiting({
+      account: { first_name: 'Anita', last_name: 'Bhosale' },
+      values: { centre_id: other, technology: 'T08' },
+    });
+    const res = await create(idsOf([a, b]), {
+      name: '  Nashik Batch 1 ',
+      start_date: '2026-06-01',
+      end_date: '2026-08-31',
+      delivery_mode: 'BLENDED',
+      technology: await optionId('TECHNOLOGY', 'T01'),
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe('Batch created');
+    const d = res.body.data;
+    expect(Object.keys(d).sort()).toEqual([...BATCH_KEYS, 'members', 'runs'].sort());
+    expect(d).toMatchObject({
+      id: expect.any(String),
+      code: 'EDP-B-0001',
+      name: 'Nashik Batch 1',
+      centre: { id: centre, name: 'Nashik Center', code: 'NC-1' },
+      district: { id: await districtId(), name: 'Nashik' },
+      students: 2,
+      size: 2,
+      run: { status: 'NOT_STARTED', ready: true, started_at: null, started_by: null, ended_at: null, ended_by: null },
+      other_centre: 1,
+      start_date: '2026-06-01',
+      end_date: '2026-08-31',
+      delivery_mode: 'BLENDED',
+      technology: { code: 'T01', name: 'Data Analytics & Business Intelligence' },
+      created_at: expect.any(String),
+      created_by: 'Program Verifier',
+      updated_at: expect.any(String),
+      updated_by: 'Program Verifier',
+    });
+    /* By name. */
+    expect(d.members.map((m: { name: string }) => m.name)).toEqual(['Anita Bhosale', 'Zoya Adhav']);
+    expect(d.members[0]).toEqual({
+      id: b.student.id,
+      name: 'Anita Bhosale',
+      email: b.student.email,
+      mobile_number: b.student.mobile,
+      registration_id: expect.stringMatching(/^EDP-\d{6}$/),
+      district: 'Nashik',
+      district_id: await districtId(),
+      category: 'राजपूत',
+      centre: 'Other Center',
+      centre_id: other,
+      technology: 'AI/ML Engineer',
+      documents_verified: true,
+      final_verified: true,
+      approval: {
+        stage: 'IN_BATCH',
+        stage_label: 'In a batch',
+        final_verified: true,
+        final_verified_at: expect.any(String),
+        final_verified_by: 'Program Verifier',
+        /* Putting a student into a batch is no verification event: the latest is still the final verification. */
+        last_event: { action: 'VERIFY', reason: 'Every document checked', by: 'Program Verifier', at: expect.any(String) },
+        batch: { id: d.id, name: 'Nashik Batch 1', code: 'EDP-B-0001' },
+      },
+    });
+    expect((await get(`/manage/batches/${d.id}`, viewer.token)).body.data).toEqual(d);
+    for (const s of [a, b]) {
+      expect(await applicationRow(s.student.id)).toMatchObject({ batch_id: d.id, final_verified_at: expect.any(Date) });
+      expect((await eventsOf(s.student.id)).map((e) => [e.action, e.panel_user_id])).toEqual([['VERIFY', admin.id]]);
+    }
+    /* In a batch: no longer offered for one, not deletable, its final verification fixed. */
+    const listed = (await get('/manage/applicants?limit=100', admin.token)).body.data.find((r: { id: string }) => r.id === a.student.id);
+    expect(listed).toMatchObject({ can_batch: false, can_unverify: false, can_delete: false, approval: { stage: 'IN_BATCH' } });
+    const [event] = await audits('edp.batch.create');
+    expect(event).toMatchObject({
+      resource: 'batch',
+      resource_id: d.id,
+      actor_id: admin.id,
+      details: { students: 2, centreId: centre, districtId: await districtId() },
+    });
+    expect(JSON.stringify(event)).not.toMatch(/Anita|Zoya/);
+  });
+
+  it('requires technology but no dates or mode; codes go up by one', async () => {
+    await setBatchSize(1);
+    const first = await create(idsOf([await waiting()]));
+    expect(first.body.data).toMatchObject({
+      code: 'EDP-B-0001',
+      start_date: null,
+      end_date: null,
+      delivery_mode: 'OFFLINE',
+      technology: { id: await optionId('TECHNOLOGY', 'T01'), code: 'T01' },
+      other_centre: 0,
+    });
+    /* A refused batch uses up no code. */
+    expect((await create([UNKNOWN_ID])).status).toBe(409);
+    expect((await create(idsOf([await waiting()]), { name: first.body.data.name })).status).toBe(409);
+    const empty = await create(idsOf([await waiting()]), {
+      start_date: null,
+      end_date: '',
+      delivery_mode: null,
+    });
+    expect(empty.status).toBe(201);
+    expect(empty.body.data).toMatchObject({ code: 'EDP-B-0002', delivery_mode: 'OFFLINE', start_date: null, end_date: null });
+    const oneDate = await create(idsOf([await waiting()]), { end_date: '2026-08-31' });
+    expect(oneDate.body.data).toMatchObject({ code: 'EDP-B-0003', start_date: null, end_date: '2026-08-31' });
+  });
+
+  it('takes exactly the size that is set now, and keeps it', async () => {
+    const s = [await waiting(), await waiting(), await waiting()];
+    /* Never saved: 30. */
+    expect(detailsOf(await create(idsOf(s)))).toEqual([
+      {
+        field: 'body.ids',
+        message: 'A batch of Nashik must have exactly 30 students (Settings → Batch size); 3 selected.',
+      },
+    ]);
+    await setBatchSize(2);
+    expect(detailsOf(await create(idsOf(s)))).toEqual([
+      { field: 'body.ids', message: 'A batch of Nashik must have exactly 2 students (Settings → Batch size); 3 selected.' },
+    ]);
+    const made = await create(idsOf(s.slice(0, 2)));
+    expect(made.status).toBe(201);
+    await setBatchSize(1);
+    expect((await get(`/manage/batches/${made.body.data.id}`, admin.token)).body.data.size).toBe(2);
+    expect(detailsOf(await create(idsOf([s[2]!, await waiting()])))).toEqual([
+      { field: 'body.ids', message: 'A batch of Nashik must have exactly 1 student (Settings → Batch size); 2 selected.' },
+    ]);
+    expect((await create(idsOf([s[2]!]))).body.data.size).toBe(1);
+  });
+
+  it('checks what is sent, every problem at once', async () => {
+    expect(detailsOf(await post('/manage/batches', admin.token, {}))).toEqual([
+      { field: 'body.name', message: 'Batch name is required' },
+      { field: 'body.centre_id', message: 'Centre is required' },
+      { field: 'body.ids', message: 'Select at least one student' },
+      { field: 'body.technology', message: 'Please select a technology.' },
+    ]);
+    const bad = await create([], {
+      name: ' x ',
+      centre_id: 'abc',
+      start_date: '2026-02-30',
+      end_date: '31/08/2026',
+      delivery_mode: 'EVENING',
+      technology: 5,
+      members: [],
+    });
+    expect(bad.status).toBe(422);
+    expect(detailsOf(bad)).toEqual([
+      { field: 'body.name', message: 'Batch name must be at least 2 characters' },
+      { field: 'body.centre_id', message: 'Centre is not valid' },
+      { field: 'body.ids', message: 'Select at least one student' },
+      { field: 'body.start_date', message: 'Enter a valid start date' },
+      { field: 'body.end_date', message: 'Enter a valid end date' },
+      { field: 'body.delivery_mode', message: 'Select a valid delivery mode' },
+      { field: 'body.technology', message: 'Please select a technology.' },
+      { field: 'body.members', message: 'Unknown field' },
+    ]);
+    const id = UNKNOWN_ID;
+    expect(detailsOf(await create([id, id]))).toEqual([{ field: 'body.ids', message: 'Each student may be listed only once' }]);
+    const many = Array.from({ length: 101 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    expect(detailsOf(await create(many))).toEqual([{ field: 'body.ids', message: 'At most 100 students at a time' }]);
+    expect(detailsOf(await create([id], { name: 'x'.repeat(121) }))).toEqual([
+      { field: 'body.name', message: 'Batch name must be at most 120 characters' },
+    ]);
+    expect(detailsOf(await create([id], { name: 'Batch \u0000' }))).toEqual([
+      { field: 'body.name', message: 'Batch name contains characters that cannot be saved' },
+    ]);
+    expect(detailsOf(await create([id], { technology: '\u0000' }))).toEqual([
+      { field: 'body.technology', message: 'Please select a technology.' },
+    ]);
+    expect(await batches()).toBe(0);
+  });
+
+  it('needs an end after the start', async () => {
+    await setBatchSize(1);
+    const ids = idsOf([await waiting()]);
+    for (const end_date of ['2026-06-01', '2026-05-31'])
+      expect(detailsOf(await create(ids, { start_date: '2026-06-01', end_date }))).toEqual([
+        { field: 'body.end_date', message: 'End date must be after the start date' },
+      ]);
+    expect((await create(ids, { start_date: '2026-06-01', end_date: '2026-06-02' })).status).toBe(201);
+  });
+
+  it('needs an active technology, by its master ID', async () => {
+    await setBatchSize(1);
+    const ids = idsOf([await waiting()]);
+    await pool.query(`UPDATE program_options SET is_active = false WHERE kind = 'TECHNOLOGY' AND code = 'T02'`);
+    const deletedTechnology = await optionId('TECHNOLOGY', 'T03');
+    await pool.query(
+      `UPDATE program_options SET is_active = false, deleted_at = now() WHERE kind = 'TECHNOLOGY' AND code = 'T03'`,
+    );
+    for (const technology of [await optionId('TECHNOLOGY', 'T02'), deletedTechnology, UNKNOWN_ID, 'T01', 'Male', null, ''])
+      expect(detailsOf(await create(ids, { technology }))).toEqual([
+        { field: 'body.technology', message: 'Please select a technology.' },
+      ]);
+    expect((await create(ids, { technology: await optionId('TECHNOLOGY', 'T01') })).status).toBe(201);
+  });
+
+  it('needs an active center; its district does not matter', async () => {
+    await setBatchSize(1);
+    const ids = idsOf([await waiting()]);
+    const off = await makeCentre({ active: false });
+    const gone = await makeCentre();
+    await pool.query(`UPDATE centres SET is_active = false, deleted_at = now() WHERE id = $1`, [gone]);
+    for (const centre_id of [UNKNOWN_ID, gone])
+      expect(detailsOf(await create(ids, { centre_id }))).toEqual([{ field: 'body.centre_id', message: 'Centre not found' }]);
+    expect(detailsOf(await create(ids, { centre_id: off }))).toEqual([
+      { field: 'body.centre_id', message: 'This centre is inactive. Choose an active centre.' },
+    ]);
+    const pune = await makeCentre({ district: 'PUN' });
+    expect((await create(ids, { centre_id: pune })).body.data).toMatchObject({
+      district: { name: 'Nashik' },
+      centre: { id: pune },
+      other_centre: 1,
+    });
+  });
+
+  it('is of one district', async () => {
+    await setBatchSize(2);
+    const nashik = await waiting();
+    const pune = await waiting({ values: { district_id: await districtId('PUN') } });
+    expect(detailsOf(await create(idsOf([nashik, pune])))).toEqual([
+      { field: 'body.ids', message: 'All students of a batch must be from one district. Selected: Nashik, Pune.' },
+    ]);
+    const none = await waiting();
+    await pool.query(`UPDATE applications SET data = data - 'district_id' WHERE id = $1`, [none.applicationId]);
+    expect(detailsOf(await create(idsOf([nashik, none])))).toEqual([
+      { field: 'body.ids', message: 'All students of a batch must be from one district. Selected: Nashik, no district.' },
+    ]);
+    await setBatchSize(1);
+    expect(detailsOf(await create(idsOf([none])))).toEqual([
+      { field: 'body.ids', message: 'All students of a batch must be from one district. Selected: no district.' },
+    ]);
+    expect(await batches()).toBe(0);
+  });
+
+  it.each(['is_active', 'required'])('students without a district go with any while it is not required (%s)', async (off) => {
+    const rules = async () => (await get('/manage/settings/batch', admin.token)).body.data;
+    await setBatchSize(2);
+    expect(await rules()).toMatchObject({ size: 2, district_required: true });
+    await pool.query(`UPDATE program_fields SET ${off} = false WHERE key = 'district_id'`);
+    expect(await rules()).toMatchObject({ size: 2, district_required: false });
+    const [nashik, pune] = [await waiting(), await waiting({ values: { district_id: await districtId('PUN') } })];
+    expect(detailsOf(await create(idsOf([nashik, pune])))).toEqual([
+      { field: 'body.ids', message: 'All students of a batch must be from one district. Selected: Nashik, Pune.' },
+    ]);
+    const none = await waiting();
+    await pool.query(`UPDATE applications SET data = data - 'district_id' WHERE id = $1`, [none.applicationId]);
+    const mixed = await create(idsOf([none, pune]));
+    expect([mixed.status, mixed.body.data.district.name]).toEqual([201, 'Pune']);
+    /* Only such students: the center's district. */
+    const alone = await waiting();
+    await pool.query(`UPDATE applications SET data = data - 'district_id' WHERE id = $1`, [alone.applicationId]);
+    await setBatchSize(1);
+    const of = await create(idsOf([alone]), { centre_id: await makeCentre({ district: 'SAT' }) });
+    expect([of.status, of.body.data.district.name]).toEqual([201, 'Satara']);
+  });
+
+  it('has a name of its own', async () => {
+    await setBatchSize(1);
+    expect((await create(idsOf([await waiting()]), { name: 'Nashik Batch 1' })).status).toBe(201);
+    const ids = idsOf([await waiting()]);
+    const twice = await create(ids, { name: ' NASHIK batch 1' });
+    expect(refusal(twice)).toEqual([409, 'A batch with this name already exists. Choose another name.']);
+    expect(twice.body.error).toMatchObject({
+      code: 'CONFLICT',
+      details: [{ field: 'body.name', message: 'A batch with this name already exists. Choose another name.' }],
+    });
+    /* A deleted one's name is free again. */
+    await pool.query(`UPDATE batches SET deleted_at = now()`);
+    expect((await create(ids, { name: 'Nashik Batch 1' })).status).toBe(201);
+  });
+
+  it('takes only final verified forms in no batch', async () => {
+    const batch = await makeBatch({ centre, by: admin });
+    const o = { centre, by: admin, batch };
+    const ok = await waiting();
+    const message = (people: string) =>
+      `${people} of the selected cannot be added: only final verified forms in no batch can be.`;
+    await setBatchSize(2);
+    for (const state of ['MAIN_DONE', 'SUBMITTED', 'VERIFIED_DOCS', 'IN_BATCH'] as const) {
+      const s = await makeApplication(state, o);
+      expect([state, refusal(await create(idsOf([ok, s])))]).toEqual([state, [409, message('1 student')]]);
+    }
+    expect(refusal(await create([ok.student.id, UNKNOWN_ID]))).toEqual([409, message('1 student')]);
+    expect(refusal(await create([(await makeAccount()).id, UNKNOWN_ID]))).toEqual([409, message('2 students')]);
+    const deleted = await waiting();
+    await pool.query(`UPDATE student_accounts SET deleted_at = now() WHERE id = $1`, [deleted.student.id]);
+    expect(refusal(await create(idsOf([ok, deleted])))).toEqual([409, message('1 student')]);
+    /* Nothing was saved by any of them. */
+    expect(await batches()).toBe(1);
+    expect(await applicationRow(ok.student.id)).toMatchObject({ batch_id: null, final_verified_at: expect.any(Date) });
+    expect(await eventsOf(ok.student.id)).toHaveLength(1);
+    /* With the final verification taken back: no longer. */
+    const undone = await waiting();
+    expect((await post(`/manage/applicants/${undone.student.id}/final-verify/undo`, admin.token, { reason: 'Checked again' })).status).toBe(200);
+    expect(refusal(await create(idsOf([ok, undone])))).toEqual([409, message('1 student')]);
+  });
+
+  it('takes only forms whose every document is verified now', async () => {
+    await setBatchSize(3);
+    const s = [await waiting(), await waiting(), await waiting()];
+    /* The panel cannot take a document back after the final verification … */
+    const undo = await post(`/manage/applicants/${s[0]!.student.id}/documents/PHOTO/verify`, admin.token, { verified: false });
+    expect([undo.status, undo.body.message]).toEqual([409, FINAL_VERIFIED]);
+    /* … but a check missing in the database is never taken for one. */
+    const uncheck = (a: TestApplication) =>
+      pool.query(`DELETE FROM document_checks WHERE application_id = $1 AND document_code = 'PHOTO'`, [a.applicationId]);
+    await uncheck(s[0]!);
+    expect(refusal(await create(idsOf(s)))).toEqual([
+      409,
+      '1 student of the selected cannot be added: every document must be verified first.',
+    ]);
+    await uncheck(s[1]!);
+    expect(refusal(await create(idsOf(s)))).toEqual([
+      409,
+      '2 students of the selected cannot be added: every document must be verified first.',
+    ]);
+    expect(await batches()).toBe(0);
+    await pool.query(
+      `INSERT INTO document_checks (application_id, document_code, verified_by) SELECT unnest($1::uuid[]), 'PHOTO', $2::uuid`,
+      [s.slice(0, 2).map((a) => a.applicationId), admin.id],
+    );
+    expect((await create(idsOf(s))).status).toBe(201);
+  });
+
+  it('has as many students as its district’s own size, where there is one', async () => {
+    await setBatchSize(2);
+    const sizeOf = (code: string, size: number | null) =>
+      pool.query(`UPDATE districts SET batch_size = $2 WHERE code = $1`, [code, size]);
+    await sizeOf('NAS', 1);
+    await sizeOf('PUN', 3);
+    const pune = async () => waiting({ values: { district_id: await districtId('PUN') } });
+    const satara = async () => waiting({ values: { district_id: await districtId('SAT') } });
+    const nashik = [await waiting(), await waiting()];
+    expect(detailsOf(await create(idsOf(nashik)))).toEqual([
+      { field: 'body.ids', message: 'A batch of Nashik must have exactly 1 student (Settings → Batch size); 2 selected.' },
+    ]);
+    expect((await create(idsOf(nashik.slice(0, 1)))).body.data).toMatchObject({ size: 1, district: { name: 'Nashik' } });
+    const three = [await pune(), await pune(), await pune()];
+    expect(detailsOf(await create(idsOf(three.slice(0, 2))))).toEqual([
+      { field: 'body.ids', message: 'A batch of Pune must have exactly 3 students (Settings → Batch size); 2 selected.' },
+    ]);
+    expect((await create(idsOf(three))).body.data).toMatchObject({ size: 3, students: 3, district: { name: 'Pune' } });
+    /* Any other district: the default. */
+    expect((await create(idsOf([await satara(), await satara()]))).body.data.size).toBe(2);
+    /* Taken away again: the default. A batch keeps the size it was made with. */
+    await sizeOf('NAS', null);
+    expect((await create(idsOf([nashik[1]!, await waiting()]))).body.data.size).toBe(2);
+    const list = (await get('/manage/batches', admin.token)).body;
+    expect(list.data.map((b: { size: number }) => b.size)).toEqual([2, 2, 3, 1]);
+    expect(list.meta.size).toBe(2);
+  });
+
+  it('students without a district: the size of the district of the center', async () => {
+    await setBatchSize(2);
+    await pool.query(`UPDATE districts SET batch_size = 1 WHERE code = 'SAT'`);
+    await pool.query(`UPDATE program_fields SET required = false WHERE key = 'district_id'`);
+    const a = await waiting();
+    await pool.query(`UPDATE applications SET data = data - 'district_id' WHERE id = $1`, [a.applicationId]);
+    expect(detailsOf(await create(idsOf([a])))).toEqual([
+      { field: 'body.ids', message: 'A batch of Nashik must have exactly 2 students (Settings → Batch size); 1 selected.' },
+    ]);
+    const made = await create(idsOf([a]), { centre_id: await makeCentre({ district: 'SAT' }) });
+    expect(made.body.data).toMatchObject({ size: 1, district: { name: 'Satara' } });
+  });
+
+  it('has its checks in one order: center, technology, district, size, name, students, documents', async () => {
+    await setBatchSize(2);
+    await makeBatch({ centre, by: admin, name: 'Taken' });
+    const pune = await waiting({ values: { district_id: await districtId('PUN') } });
+    const draft = await makeApplication('MAIN_DONE', { centre });
+    const unverified = await waiting();
+    await pool.query(`DELETE FROM document_checks WHERE application_id = $1 AND document_code = 'PHOTO'`, [
+      unverified.applicationId,
+    ]);
+    const wrong = { name: 'Taken', centre_id: UNKNOWN_ID, technology: '00000000-0000-4000-8000-000000000001' };
+    expect(fieldsOf(await create(idsOf([pune]), wrong))).toEqual(['body.centre_id']);
+    expect(fieldsOf(await create(idsOf([pune, draft]), wrong))).toEqual(['body.centre_id']);
+    expect(fieldsOf(await create(idsOf([pune, draft]), { ...wrong, centre_id: centre }))).toEqual(['body.technology']);
+    expect(fieldsOf(await create(idsOf([pune, draft]), { name: 'Taken' }))).toEqual(['body.ids']);
+    expect(detailsOf(await create(idsOf([unverified]), { name: 'Taken' }))).toEqual([
+      { field: 'body.ids', message: 'A batch of Nashik must have exactly 2 students (Settings → Batch size); 1 selected.' },
+    ]);
+    expect(fieldsOf(await create(idsOf([unverified, draft]), { name: 'Taken' }))).toEqual(['body.name']);
+    expect(refusal(await create(idsOf([unverified, draft])))[1]).toMatch(/only final verified forms in no batch/);
+    expect(refusal(await create(idsOf([unverified, await waiting()])))[1]).toMatch(/every document/);
+  });
+
+  it('puts a student into one batch only, whatever is asked for at the same moment', async () => {
+    await setBatchSize(2);
+    for (let round = 0; round < 3; round++) {
+      const [a, b, c] = [await waiting(), await waiting(), await waiting()] as const;
+      const both = await Promise.all([create(idsOf([a, b])), create(idsOf([c, b]))]);
+      expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+      const won = both.find((r) => r.status === 201)!.body.data;
+      expect(won.students).toBe(2);
+      expect(await applicationRow(b.student.id)).toMatchObject({ batch_id: won.id });
+      expect(await eventsOf(b.student.id)).toHaveLength(1);
+      const left = [a, c].find((s) => !won.members.some((m: { id: string }) => m.id === s.student.id))!;
+      expect(await applicationRow(left.student.id)).toMatchObject({ batch_id: null, final_verified_at: expect.any(Date) });
+    }
+    expect(await batches()).toBe(3);
+  });
+
+  it('gives a name to one batch only, whatever is asked for at the same moment', async () => {
+    await setBatchSize(1);
+    const [a, b] = [await waiting(), await waiting()];
+    const both = await Promise.all([create(idsOf([a]), { name: 'Same' }), create(idsOf([b]), { name: 'same' })]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(fieldsOf(both.find((r) => r.status === 409)!)).toEqual(['body.name']);
+    expect(await batches()).toBe(1);
+  });
+
+  it('never differs from the district of its students: a final verified form is not edited', async () => {
+    await setBatchSize(1);
+    const pune = await districtId('PUN');
+    for (let round = 0; round < 2; round++) {
+      const s = await waiting();
+      const [made, edited] = await Promise.all([
+        create(idsOf([s])),
+        put(`/manage/applicants/${s.student.id}/form`, admin.token, { data: { district_id: pune } }),
+      ]);
+      expect(made.status).toBe(201);
+      expect([edited.status, edited.body.message]).toEqual([409, FINAL_VERIFIED]);
+      const p = await applicationRow(s.student.id);
+      expect(p.district_id).toBe(made.body.data.district.id);
+      expect(made.body.data.district.name).toBe('Nashik');
+    }
+  });
+
+  it('never holds a student whose final verification is taken back at the same moment', async () => {
+    await setBatchSize(1);
+    for (let round = 0; round < 4; round++) {
+      const s = await waiting();
+      const [made, undone] = await Promise.all([
+        create(idsOf([s])),
+        post(`/manage/applicants/${s.student.id}/final-verify/undo`, admin.token, { reason: 'Photo to be checked again' }),
+      ]);
+      if (made.status === 201) {
+        /* Batched first: its students are fixed. */
+        expect([undone.status, undone.body.message]).toEqual([409, 'This student is in a batch: the students of a batch are fixed.']);
+        expect(await applicationRow(s.student.id)).toMatchObject({ batch_id: made.body.data.id, final_verified_at: expect.any(Date) });
+      } else {
+        expect(undone.status).toBe(200);
+        expect(refusal(made)).toEqual([
+          409,
+          '1 student of the selected cannot be added: only final verified forms in no batch can be.',
+        ]);
+        expect(await applicationRow(s.student.id)).toMatchObject({ batch_id: null, final_verified_at: null });
+      }
+    }
+  });
+});
+
+describe('GET /manage/batches', () => {
+  it('lists the batches, newest first, with how many students they have', async () => {
+    const pune = await makeCentre({ name: 'Pune Center', code: 'PC-9', district: 'PUN' });
+    const older = await makeBatch({ centre, by: admin, name: 'Zeta', size: 4 });
+    const newer = await makeBatch({ centre: pune, by: admin, name: 'Alpha', district: 'PUN', size: 1 });
+    const empty = await makeBatch({ centre, by: admin, name: 'Empty', size: 2 });
+    await pool.query(`UPDATE batches SET created_at = now() - interval '1 day' WHERE id = $1`, [empty]);
+    const o = { centre, by: admin, batch: older };
+    for (let i = 0; i < 4; i++) await makeApplication('IN_BATCH', o);
+    await makeApplication('IN_BATCH', { ...o, batch: newer });
+    /* Deleted: no longer counted. */
+    const gone = await makeApplication('IN_BATCH', o);
+    await pool.query(`UPDATE applications SET deleted_at = now() WHERE id = $1`, [gone.applicationId]);
+    const res = await get('/manage/batches', viewer.token);
+    expect(res.status).toBe(200);
+    /* The size new batches have now. */
+    expect(res.body.meta).toEqual({ page: 1, limit: 25, total: 3, totalPages: 1, size: 30 });
+    expect(res.body.data.map((b: { id: string }) => b.id)).toEqual([newer, older, empty]);
+    expect(Object.keys(res.body.data[0]).sort()).toEqual(BATCH_KEYS);
+    expect(res.body.data[1]).toMatchObject({
+      name: 'Zeta',
+      code: 'EDP-B-0001',
+      students: 4,
+      size: 4,
+      run: { status: 'NOT_STARTED', ready: true },
+      other_centre: 0,
+    });
+    expect(res.body.data[0]).toMatchObject({ students: 1, other_centre: 1, district: { name: 'Pune' } });
+    expect(res.body.data[2]).toMatchObject({ name: 'Empty', students: 0, run: { status: 'NOT_STARTED', ready: false } });
+    await pool.query(`UPDATE batches SET deleted_at = now() WHERE id = $1`, [empty]);
+
+    const found = async (q: string) =>
+      ((await get(`/manage/batches?${q}`, viewer.token)).body.data as { name: string }[]).map((b) => b.name);
+    expect(await found('search=alp')).toEqual(['Alpha']);
+    expect(await found('search=edp-b-0001')).toEqual(['Zeta']);
+    expect(await found('search=nashik%20center')).toEqual(['Zeta']);
+    expect(await found('search=pc-9')).toEqual(['Alpha']);
+    expect(await found('search=pune')).toEqual(['Alpha']);
+    expect(await found('search=%25')).toEqual([]);
+    expect(await found('search=&page=&limit=')).toEqual(['Alpha', 'Zeta']);
+    expect(await found('sortBy=name&sortOrder=ASC')).toEqual(['Alpha', 'Zeta']);
+    expect(await found('sortBy=name&sortOrder=DESC')).toEqual(['Zeta', 'Alpha']);
+    expect(await found('sortBy=createdAt&sortOrder=ASC')).toEqual(['Zeta', 'Alpha']);
+    const paged = await get('/manage/batches?page=2&limit=1', viewer.token);
+    expect(paged.body).toMatchObject({ data: [{ name: 'Zeta' }], meta: { page: 2, limit: 1, total: 2, totalPages: 2 } });
+    expect((await get('/manage/batches?page=9', viewer.token)).body).toMatchObject({
+      data: [],
+      meta: { total: 2, totalPages: 1 },
+    });
+    expect(fieldsOf(await get(`/manage/batches?limit=101&sortBy=size&search=${'x'.repeat(101)}`, viewer.token))).toEqual([
+      'query.limit',
+      'query.search',
+      'query.sortBy',
+    ]);
+    await pool.query(`UPDATE batches SET deleted_at = now() WHERE id = $1`, [newer]);
+    expect(await found('')).toEqual(['Zeta']);
+    await setBatchSize(12);
+    expect((await get('/manage/batches', viewer.token)).body.meta.size).toBe(12);
+  });
+
+  it('answers 404 for an unknown, malformed or deleted batch', async () => {
+    const id = await makeBatch({ centre, by: admin });
+    await pool.query(`UPDATE batches SET deleted_at = now() WHERE id = $1`, [id]);
+    for (const x of [UNKNOWN_ID, 'abc', id])
+      for (const res of [await get(`/manage/batches/${x}`, viewer.token), await change(x, { name: 'New name' })])
+        expect([x, res.status, res.body.message]).toEqual([x, 404, 'Batch not found']);
+  });
+
+  it('shows members whose technology or center was switched off since', async () => {
+    const batch = await makeBatch({ centre, by: admin });
+    const s = await makeApplication('IN_BATCH', { centre, by: admin, batch, values: { technology: 'T11' } });
+    await pool.query(
+      `UPDATE program_options SET is_active = false, deleted_at = now() WHERE kind = 'TECHNOLOGY' AND code = 'T11'`,
+    );
+    await pool.query(`UPDATE centres SET is_active = false WHERE id = $1`, [centre]);
+    const d = (await get(`/manage/batches/${batch}`, viewer.token)).body.data;
+    expect(d.members).toHaveLength(1);
+    expect(d.members[0]).toMatchObject({
+      id: s.student.id,
+      technology: 'Blockchain',
+      centre: 'Nashik Center',
+      final_verified: true,
+      approval: { stage: 'IN_BATCH', batch: { id: batch } },
+    });
+    expect(d.members[0]).not.toHaveProperty('register_id');
+    await pool.query(`UPDATE applications SET data = data - 'technology'`);
+    expect((await get(`/manage/batches/${batch}`, viewer.token)).body.data.members[0].technology).toBe(null);
+  });
+});
+
+describe('PATCH /manage/batches/:id', () => {
+  let id: string;
+  beforeEach(async () => {
+    id = await makeBatch({ centre, by: admin, name: 'Pune Batch 1' });
+    await pool.query('UPDATE batches SET technology_id = $2 WHERE id = $1', [id, await optionId('TECHNOLOGY', 'T01')]);
+    await makeApplication('IN_BATCH', { centre, by: admin, batch: id });
+  });
+
+  it('changes the name, center, dates, mode and technology, at any stage; the students are fixed', async () => {
+    const second = await makePanelUser('ADMIN', { name: 'Second Verifier' });
+    const other = await makeCentre({ name: 'Other Center' });
+    const res = await change(
+      id,
+      {
+        name: ' Pune Batch A ',
+        centre_id: other,
+        start_date: '2026-06-01',
+        end_date: '2026-08-31',
+        delivery_mode: 'ONLINE',
+        technology: await optionId('TECHNOLOGY', 'T05'),
+      },
+      second.token,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe('Batch saved');
+    expect(res.body.data).toMatchObject({
+      id,
+      code: 'EDP-B-0001',
+      name: 'Pune Batch A',
+      centre: { id: other, name: 'Other Center' },
+      start_date: '2026-06-01',
+      end_date: '2026-08-31',
+      delivery_mode: 'ONLINE',
+      technology: { code: 'T05', name: 'IT Infrastructure & Smart Technologies' },
+      students: 1,
+      other_centre: 1,
+      created_by: 'Program Verifier',
+      updated_by: 'Second Verifier',
+    });
+    expect(res.body.data.members).toHaveLength(1);
+    const [event] = await audits('edp.batch.update');
+    expect(event).toMatchObject({
+      resource: 'batch',
+      resource_id: id,
+      actor_id: second.id,
+      details: { fields: ['name', 'centre_id', 'start_date', 'end_date', 'delivery_mode', 'technology_id'] },
+    });
+    /* Also once it has started. */
+    await pool.query(`UPDATE batches SET started_at = now(), started_by = $2 WHERE id = $1`, [id, admin.id]);
+    expect((await change(id, { name: 'Pune Batch B' })).status).toBe(200);
+    expect(detailsOf(await change(id, { add_ids: [UNKNOWN_ID] }))[0]).toEqual({
+      field: 'body.add_ids',
+      message: 'Unknown field',
+    });
+    for (const key of ['ids', 'size', 'code', 'district_id'])
+      expect(fieldsOf(await change(id, { name: 'X1', [key]: '1' }))).toEqual([`body.${key}`]);
+  });
+
+  it('changes only what is given: dates can be cleared but technology cannot', async () => {
+    const all = { start_date: '2026-06-01', end_date: '2026-08-31', delivery_mode: 'BLENDED', technology: await optionId('TECHNOLOGY', 'T05') };
+    expect((await change(id, all)).status).toBe(200);
+    const named = await change(id, { name: 'Renamed' });
+    expect(named.body.data).toMatchObject({ ...all, technology: { code: 'T05' }, name: 'Renamed' });
+    const mode = await change(id, { name: 'Renamed again', delivery_mode: null });
+    expect(mode.body.data.delivery_mode).toBe('BLENDED');
+    const noStart = await change(id, { start_date: null });
+    expect(noStart.body.data).toMatchObject({ start_date: null, end_date: '2026-08-31' });
+    expect(detailsOf(await change(id, { technology: null }))).toEqual([{ field: 'body.technology', message: 'Please select a technology.' }]);
+    const cleared = await change(id, { end_date: null });
+    expect(cleared.body.data).toMatchObject({ start_date: null, end_date: null, technology: { code: 'T05' }, delivery_mode: 'BLENDED' });
+  });
+
+  it('refuses nothing to change, and records nothing when everything stays as it is', async () => {
+    for (const body of [{}, { delivery_mode: null }])
+      expect(detailsOf(await change(id, body))).toEqual([{ field: 'body', message: 'Nothing to change' }]);
+    const before = (await get(`/manage/batches/${id}`, admin.token)).body.data;
+    const second = await makePanelUser('ADMIN');
+    const same = await change(
+      id,
+      { name: 'Pune Batch 1', centre_id: centre.toUpperCase(), start_date: null, delivery_mode: 'OFFLINE', technology: await optionId('TECHNOLOGY', 'T01') },
+      second.token,
+    );
+    expect(same.status).toBe(200);
+    expect(same.body.data).toEqual(before);
+    expect(await audits('edp.batch.update')).toEqual([]);
+  });
+
+  it('checks the dates against the ones it has', async () => {
+    const late = 'End date must be after the start date';
+    expect((await change(id, { start_date: '2026-06-01' })).status).toBe(200);
+    for (const end_date of ['2026-06-01', '2026-05-01'])
+      expect(detailsOf(await change(id, { end_date }))).toEqual([{ field: 'body.end_date', message: late }]);
+    expect((await change(id, { end_date: '2026-06-30' })).status).toBe(200);
+    expect(detailsOf(await change(id, { start_date: '2026-06-30' }))).toEqual([{ field: 'body.end_date', message: late }]);
+    expect((await change(id, { start_date: '2026-07-01', end_date: '2026-07-31' })).status).toBe(200);
+    expect((await change(id, { start_date: '2026-09-01', end_date: null })).status).toBe(200);
+    expect(detailsOf(await change(id, { start_date: '2026-13-01', end_date: 'soon' }))).toEqual([
+      { field: 'body.start_date', message: 'Enter a valid start date' },
+      { field: 'body.end_date', message: 'Enter a valid end date' },
+    ]);
+  });
+
+  it('keeps the centre but requires an active technology on every edit', async () => {
+    const tech05 = await optionId('TECHNOLOGY', 'T05');
+    const tech06 = await optionId('TECHNOLOGY', 'T06');
+    expect((await change(id, { technology: tech05 })).status).toBe(200);
+    await pool.query(`UPDATE program_options SET is_active = false WHERE kind = 'TECHNOLOGY' AND code IN ('T05', 'T06')`);
+    await pool.query(`UPDATE centres SET is_active = false WHERE id = $1`, [centre]);
+    const kept = await change(id, { name: 'Renamed', technology: tech05, centre_id: centre });
+    expect(fieldsOf(kept)).toEqual(['body.technology']);
+    expect(detailsOf(await change(id, { technology: tech06 }))).toEqual([
+      { field: 'body.technology', message: 'Please select a technology.' },
+    ]);
+    expect((await change(id, { technology: await optionId('TECHNOLOGY', 'T01') })).status).toBe(200);
+    const off = await makeCentre({ active: false });
+    expect(detailsOf(await change(id, { centre_id: off }))).toEqual([
+      { field: 'body.centre_id', message: 'This centre is inactive. Choose an active centre.' },
+    ]);
+    expect(detailsOf(await change(id, { centre_id: UNKNOWN_ID }))).toEqual([
+      { field: 'body.centre_id', message: 'Centre not found' },
+    ]);
+    /* Once changed, the one switched off is no longer there to go back to. */
+    expect(fieldsOf(await change(id, { technology: tech05 }))).toEqual(['body.technology']);
+  });
+
+  it('refuses the name of another batch; its own in another case is fine', async () => {
+    await makeBatch({ centre, by: admin, name: 'Nashik Batch' });
+    const res = await change(id, { name: 'NASHIK BATCH' });
+    expect(refusal(res)).toEqual([409, 'A batch with this name already exists. Choose another name.']);
+    expect(fieldsOf(res)).toEqual(['body.name']);
+    expect((await change(id, { name: 'PUNE batch 1' })).body.data.name).toBe('PUNE batch 1');
+    expect(fieldsOf(await change(id, { name: 'x' }))).toEqual(['body.name']);
+    const second = await makeBatch({ centre, by: admin, name: 'Third' });
+    await pool.query('UPDATE batches SET technology_id = $2 WHERE id = $1', [second, await optionId('TECHNOLOGY', 'T01')]);
+    const both = await Promise.all([change(id, { name: 'Same' }), change(second, { name: 'same' })]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await rows(`SELECT lower(name) AS name FROM batches WHERE lower(name) = 'same'`)).toHaveLength(1);
+  });
+});
