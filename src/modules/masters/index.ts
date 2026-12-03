@@ -1,8 +1,23 @@
-/*
- * Public API of the masters module (Region, Caste, Document type, Education). Other modules import only from here;
- * the routers are mounted by src/routes.ts.
- */
-export * from './master.entity';
-export * from './master.definitions';
-export * from './master.lookup';
-export { mastersService, type MasterDto } from './master.service';
+import type { Api } from '../../http/api';
+import { centresApi } from './centres.routes';
+import { districtsApi } from './districts.routes';
+import { documentsApi } from './documents.routes';
+import { fieldsApi } from './fields.routes';
+import { geographyApi } from './geography.routes';
+import { optionsApi } from './options.routes';
+import { statesApi } from './states.routes';
+import { talukasApi } from './talukas.routes';
+import { technologiesApi } from './technologies.routes';
+
+/* What the program team manages: what the form asks, offers and collects, and the places. */
+export const mastersApis: Api[] = [
+  optionsApi,
+  technologiesApi,
+  documentsApi,
+  fieldsApi,
+  statesApi,
+  districtsApi,
+  talukasApi,
+  centresApi,
+  geographyApi,
+];

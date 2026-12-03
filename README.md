@@ -1,139 +1,108 @@
-# AMRUT × SUMAGO Admin API
+# edp_registration_api (branch `EDP-api`)
 
-REST API for the AMRUT × SUMAGO admin panel ([amrut-kalash-admin](https://github.com/amrutprojects/amrut-kalash-admin)).
-Node.js, Express and TypeScript on PostgreSQL, organised as feature modules.
+Backend of the **Entrepreneurship Development Program (EDP)** portal: the student form (sign-up, mobile OTP, three steps,
+documents, submission) and the tracking panel `/manage` (dashboard, applicants, follow-ups, document verification, final
+verification, batches, masters, users, settings, trash).
 
-| Concern | Choice |
-|---|---|
-| Runtime | Node.js ≥ 20, Express 4, TypeScript (strict) |
-| Database | PostgreSQL, TypeORM 0.3 (explicit migrations, `synchronize` off) |
-| Auth | HttpOnly session cookie + CSRF header for browsers; bearer token for API clients ([ADR-0003](docs/architecture/adr/0003-browser-sessions.md)) |
-| Authorization | Database-driven RBAC, checked on every protected endpoint |
-| Validation | Zod (the same schemas generate the OpenAPI document) |
-| API docs | OpenAPI 3 at `/api/v1/openapi.json`, Swagger UI at `/api/docs` |
-| Logging | Pino (JSON, redacted), request ids |
-| Security | Helmet, CORS allow-list, rate limits, idempotency keys, audit log |
-| Tests | Jest + Supertest: unit (no DB), integration, contract, e2e |
+It is the 3 Month Internship Placement Program's backend (`ipp_api`) made for EDP, **without the officers' approval**: there is no
+Divisional Officer, COEP, Head Office or Super Admin stage and no link to Sarthi. A submitted form is checked by the program team
+(each document, then a final verification) and finally verified students are put into batches; a batch is where a form ends.
 
-## Quick start
+Node.js 20+, TypeScript, Express, PostgreSQL 14+. The frontend is `EDP-Candidates-Registration` (branch `EDP-frontend/admin`).
 
-Requires Node.js 20+ and PostgreSQL 14+.
+## Run locally
 
-```bash
-npm install
-cp .env.example .env              # development settings
-cp .env.example .env.test         # test settings: DB_DATABASE must contain "test"
-npm run set-db-password           # writes DB_PASSWORD into .env and .env.test (hidden prompt)
-npm run db:create                 # creates the dev and test databases if missing
-npm run migration:run             # creates / upgrades the schema
-npm run seed                      # permissions and roles (idempotent)
-npm run admin:create -- --email admin@example.org --name "System Administrator"
-npm run dev                       # http://localhost:5001/api/v1  ·  docs: http://localhost:5001/api/docs
-```
+1. `npm ci`
+2. `cp .env.example .env` and fill it in (database, `SESSION_SECRET`, the two Aadhaar keys; `PANEL_ADMIN_EMAIL` and
+   `PANEL_ADMIN_PASSWORD` for the first panel ADMIN). For the tests: `.env.test` with a database whose name contains `test` and
+   `STORAGE_DIR=storage/test`.
+3. `npm run db:create` makes the role and the databases of `.env` / `.env.test` (superuser password in `PGPASSWORD`), once.
+4. `npm run db:migrate` and `npm run db:seed` (tables; then the state, districts, dropdowns, documents and form fields of EDP).
+5. Optional: copy the earlier EDP system's data (below).
+6. `npm run dev` starts the API on port 5001. Documentation: <http://localhost:5001/api/docs>.
 
-`STUDENT_DATA_KEY` and `STUDENT_INDEX_KEY` must be set (two different 32-byte base64 keys) before the server starts; see `.env.example`.
+The portal (`npm run dev` there, port 5175) proxies `/api` to `http://localhost:5001`.
+
+`STATIC_OTP=666666` in `.env` fixes the OTP on a developer's own machine: no SMS is sent. It works only with `NODE_ENV=development`
+and `PORTAL_URL` on localhost; every other environment ignores it.
 
 ## Commands
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Development server with reload |
-| `npm run build` / `npm start` | Compile to `dist/` / run the compiled server |
-| `npm run typecheck` | TypeScript, no output |
-| `npm run lint` | ESLint + module boundary check |
-| `npm run format` / `format:check` | Prettier |
-| `npm test` | All tests (unit + database) |
-| `npm run test:unit` | Unit tests only, no database (seconds) |
-| `npm run test:db` / `test:contract` / `test:e2e` | Integration + contract + e2e / contract only / e2e only |
-| `npm run test:coverage` | Coverage report in `coverage/` |
-| `npm run migration:create -- src/database/migrations/<Name>` | New empty migration (then register it in `src/database/migrations/index.ts`) |
-| `npm run migration:generate -- src/database/migrations/<Name>` | Migration generated from entity changes (review before committing) |
-| `npm run migration:run` / `migration:revert` / `migration:show` | Apply / roll back the last / list |
-| `npm run seed` | Idempotent RBAC seed |
-| `npm run admin:create` | First Super Admin (password from `ADMIN_INITIAL_PASSWORD` or a hidden prompt) |
-| `npm run demo:users` | Development only: one demo account per role (credentials written to the git-ignored `.demo-credentials`) |
-| `npm run *:prod` | `migration:run:prod`, `seed:prod`, `admin:create:prod` run from the compiled build |
+|                                                            |                                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| `npm run dev` / `npm run build` / `npm start`              | develop / compile to `dist` / run the compiled server              |
+| `npm run typecheck` · `npm run lint` · `npm test`          | checks; the tests run on the database of `.env.test`               |
+| `npm run db:status` · `db:migrate` · `db:seed`             | database (`db:migrate:prod`, `db:seed:prod` run the compiled ones) |
+| `PANEL_PASSWORD=… npm run panel:admin -- <email> "<name>"` | make a panel ADMIN, or give one a new password                     |
+| `npm run import:legacy -- --dry-run` / `-- --yes`          | copy the earlier EDP system's data into an empty database (below)  |
 
-## Structure
+## Layout
 
 ```
-src/
-  app.ts                 Express app (middleware, docs, routes); no listening, so tests can drive it
-  server.ts              Startup: DB connection, pending-migration check, graceful shutdown
-  routes.ts              Composition root: mounts every module router under /api/v1
-  openapi.ts             Composition root for the API contract
-  config/                Environment (Zod-validated), app settings, TypeORM DataSource
-  database/              Base entity / repository, entity registry, migrations/, seeds/
-  middleware/            request-id, authenticate (+CSRF), authorize-permission, validate-request, errors
-  modules/
-    auth/                Login, logout, session cookie, CSRF, token verification
-    users/               Users (the reference module — see docs/development-guidelines/module-guide.md)
-    roles-permissions/   Roles, permissions, role assignments, RBAC service, menu visibility
-    audit/               Append-only audit log
-    students/            Approved-student import (import/) and register (register/)
-    health/              Liveness and readiness
-  shared/                errors, http (envelope), validation, utils, idempotency, openapi registry, types
-  observability/         Logger
-scripts/                 DB creation, admin creation, demo users, module boundary check
-tests/
-  unit/                  No database: pure logic, services with mocked dependencies
-  integration/           API + database, per module
-  contract/              OpenAPI completeness and response-schema checks
-  e2e/                   Full workflows (e.g. student import from upload to register)
-docs/                    Architecture, ADRs, API, database, development guidelines
+src/config      environment                     src/program   the program's rules (masters, form, verification, checks)
+src/http        endpoints, guards, errors       src/modules   student · panel · masters · files · health
+src/lib         tokens, passwords, Aadhaar, …   src/import    copy of the earlier EDP system's data
+src/db          pool, migrations, seeds         src/services  storage, SMS, e-mail, audit
 ```
 
-Each module exposes a public `index.ts`; other modules import only from it (enforced by `npm run lint`).
+Every endpoint is declared once with `Api` (`src/http/api.ts`): who may call it, what it accepts, its handler. The routes and the
+documentation come from the same declaration. A change of the database is a new file in `src/db/migrations` (a file that has been
+run must not be edited). Everything is served under `/api/v1/edp/…`.
 
-## Documentation
+## The tracking panel (`/manage`)
 
-- [Architecture overview](docs/architecture/README.md) and [decision records](docs/architecture/adr/)
-- [Module creation guide and checklist](docs/development-guidelines/module-guide.md)
-- [Coding conventions](docs/development-guidelines/conventions.md) · [Testing](docs/development-guidelines/testing.md)
-- [API standards](docs/api/README.md) (the full contract is generated: `/api/v1/openapi.json`)
-- [Database conventions and migrations](docs/database/README.md)
-- [Deployment](docs/architecture/deployment.md)
+| Section | What it does |
+| --- | --- |
+| Dashboard | Students by district, category, technology, centre, documents verified and final verification (each count opens the list) |
+| Applicants | Every account with how far it got; filters: name, district, category, technology, centre, stage of application, documents, mobile number, final verification; follow-ups (status + note); view, edit (until the final verification), verify each document, final verification (and taking it back while in no batch), send back to the candidate (when switched on in Settings), delete to the Trash and restore |
+| Batches | A batch of final verified students of one district (exactly its batch size), at a centre, with a technology, dates and delivery mode; started and ended by an ADMIN, each confirmed with their e-mail and password |
+| Masters | Dropdown lists, technologies (per district), documents, form fields (labels in English / Marathi, type, step, order, required, on / off, checks and own checks: regular expressions and JavaScript functions, tried before saving), states, districts (with a batch size of their own), talukas, Center Master; add, edit, activate / deactivate and delete everything |
+| Users | Panel users: ADMIN (everything) or VIEWER (views and downloads; every change is refused, 403) |
+| Settings | Batch size, support contact, welcome message, Help button, rejection e-mail and resubmission |
 
-## Environment variables
+Nothing about the form is hard-coded: every field, its checks, its choices and the documents come from the masters
+(`GET /api/v1/edp/options`), and the server checks every answer against them.
 
-Validated at startup (`src/config/env.config.ts`); the process exits listing every problem. `.env` and `.env.*` (except `.env.example`) are git-ignored; staging and production read variables from the secret manager.
+## Security notes
 
-| Variable | Default | Notes |
-|---|---|---|
-| `NODE_ENV` | development | development, test, staging, production |
-| `PORT` | 5000 | |
-| `DB_HOST` `DB_PORT` `DB_USERNAME` `DB_PASSWORD` `DB_DATABASE` | — / 5432 | required (`PG_*` aliases accepted); one database and user per environment |
-| `DB_SSL` / `DB_POOL_MAX` / `DB_LOGGING` | false / 10 / false | |
-| `JWT_SECRET` | — | ≥ 32 random characters; also keys the CSRF tokens |
-| `JWT_EXPIRES_IN` / `JWT_ISSUER` / `JWT_AUDIENCE` | 15m / amrut-admin-backend / amrut-admin-panel | access-token lifetime and claims |
-| `SESSION_COOKIE_NAME` / `COOKIE_SAMESITE` / `COOKIE_SECURE` / `COOKIE_DOMAIN` | amrut_session / strict / auto / unset | browser session cookie |
-| `SESSION_MAX_HOURS` | 12 | absolute session length (tokens renew while active) |
-| `FRONTEND_URL` | http://localhost:5174 | comma-separated CORS allow-list |
-| `API_DOCS_ENABLED` | on except production | Swagger UI and OpenAPI JSON |
-| `LOG_LEVEL` / `BCRYPT_ROUNDS` | info / 12 | |
-| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` / `LOGIN_RATE_LIMIT_MAX` | 15 min / 300 / 10 | per IP |
-| `PERMISSION_CACHE_TTL_MS` | 60000 | effective-permission cache |
-| `STUDENT_DATA_KEY` / `STUDENT_INDEX_KEY` | — | 32-byte base64 keys: Aadhaar encryption / blind index |
-| `IMPORT_MAX_FILE_MB` / `IMPORT_MAX_ROWS` | 20 / 50000 | student import limits |
-| `STORAGE_DIR` | storage | private folder for student documents (relative to the backend folder); back it up |
-| `DOCUMENT_MAX_FILE_MB` / `DOCUMENTS_ZIP_MAX_MB` / `DOCUMENTS_ZIP_MAX_FILES` | 5 / 500 / 20000 | documents ZIP limits |
+- Checks an ADMIN writes for a field (regular expressions, JavaScript functions) run in a sandbox (`src/program/sandbox.ts`): no
+  access to this server, 4 MB of memory, 50 ms.
+- Aadhaar numbers: AES-256-GCM with a blind index (HMAC-SHA256); only the last four digits are shown after submission.
+- `npm ci` may skip install scripts (npm 11): bcrypt brings its prebuilt binaries, nothing needs to be built.
 
-## Student documents (ZIP upload)
+## Deploy
 
-Upload a ZIP with the data file (`POST /api/v1/imports`, field `documents`) or later while the batch is under review (`POST /api/v1/imports/:id/documents`). Download the **Excel template** (`GET /api/v1/imports/template.xlsx`, with an instructions sheet) and the matching **sample ZIP** (`GET /api/v1/imports/sample-documents.zip`).
+1. PostgreSQL role and database; `.env` with `NODE_ENV=production`, `PORTAL_URL` and `CORS_ORIGINS` of the portal's domain, real
+   secrets, SMS and SMTP settings, storage. `TRUST_PROXY` = the number of reverse proxies in front.
+2. `npm ci && npm run build && npm run db:migrate:prod && npm run db:seed:prod`
+3. Run `node dist/server.js` under a process manager (PM2: `ecosystem.config.cjs`). It starts only when no migration is pending.
+4. nginx: proxy `/api/` to the port, `client_max_body_size 120m` (videos up to 50 MB), `proxy_read_timeout 300s` for ZIP downloads.
+5. Checks: `GET /api/v1/health` (process) and `GET /api/v1/health/ready` (process and database).
 
-**ZIP layout — one folder per student only:** `<source_record_id>/<file>`, e.g. `MA-0001/photo.jpg` (one wrapping folder around everything is allowed). Files in any other folder, at the top level or with flat names are rejected.
+Back up the database **and** the two Aadhaar keys: without the keys the stored numbers cannot be read or matched.
 
-**Which file is which document:**
+## Copying the earlier EDP system's data
 
-1. **Excel** — each document column (`doc_photo`, `doc_aadhaar_card`, …) holds the file name inside that student's folder (`photo.jpg`) or `MA-0001/photo.jpg`. A path into any other folder is an issue on that row.
-2. **File name** — when a column only says `Yes`: name the file by type inside the student folder, e.g. `MA-0001/AADHAAR_CARD.pdf` (TYPE = PHOTO, SIGNATURE, AADHAAR_CARD, CASTE_CERT, INCOME_EWS, DOMICILE, PAN_CARD, SCHOOL_LEAVING, NAME_CHANGE, EDU_CERT, FITNESS, SELF_DECLARATION or OTHER).
+The earlier backend (branch `main` of this repository) kept EDP in the `edp_*` tables of its database (`edp_admin`). Restore a
+backup of it as its own database, then, into an empty database of this system (migrated and seeded, no students), put the
+`LEGACY_*` settings into `.env.legacy` (never committed):
 
-**What happens:**
+```
+LEGACY_DB_HOST=localhost
+LEGACY_DB_PORT=5432
+LEGACY_DB_USER=
+LEGACY_DB_PASSWORD=
+LEGACY_DB_NAME=edp_admin
+# Optional: the earlier STUDENT_DATA_KEY. Without it the encrypted Aadhaar numbers are copied as they are: then this system's
+# AADHAAR_DATA_KEY / AADHAAR_INDEX_KEY must be the earlier STUDENT_DATA_KEY / STUDENT_INDEX_KEY.
+LEGACY_DATA_KEY=
+# none (default): files are not copied, each keeps its storage key (edp/candidates/…), read from this system's storage — point
+# STORAGE_DIR or the S3 bucket and AWS_KEY_PREFIX at the same files. local + LEGACY_STORAGE_DIR, or s3 + LEGACY_AWS_REGION,
+# LEGACY_AWS_BUCKET_NAME, LEGACY_AWS_KEY_PREFIX: each file is read and written into this system's storage.
+LEGACY_STORAGE_DRIVER=none
+```
 
-- Files must be PDF, JPG or PNG **by content**, at most `DOCUMENT_MAX_FILE_MB` each. Path traversal, too many files and oversized archives are refused.
-- A row that names a path waits (DOC_MISSING "waiting for …") until that file is stored; a path missing from the ZIP is listed in the batch's documents report. A rejected file adds DOC_INVALID.
-- Under review, files are stored as `STORAGE_DIR/imports/<batch>/<source_record_id>/<TYPE>.<ext>`; the database (`student_documents`) records the type, original path in the ZIP, size, SHA-256 and storage key.
-- On finalise every student gets their own folder, `STORAGE_DIR/students/<STU-code>/<TYPE>.<ext>`; versions replaced by a later import are kept under `_replaced/`. Cancelling a batch deletes its staging folder.
-- Replacing a document on the student edit form (`POST /student-registrations/:id/documents`) deletes the old one for good (record and file); the new file waits under `_staging/` until the database change commits, so a failed request leaves the old document in place.
-- Files are only served through the API (`GET /students/:id/documents/:documentId/file`, permission `imports.view`), as downloads, and every download is audited. Back up `STORAGE_DIR` together with the database.
+The earlier database is only read. `--dry-run` shows the numbers and everything that cannot be copied and keeps nothing. `--yes`
+copies in one transaction: masters (castes, educations, course districts, blood groups, technologies — the technologies of each
+centre become those of its district — states, districts, talukas, centres), panel users (same passwords), settings, students (same
+passwords), forms (registration IDs kept), files, follow-ups.

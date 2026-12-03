@@ -1,13 +1,9 @@
 node_modules/
 dist/
+storage/
 coverage/
 .env
 .env.*
 !.env.example
 *.log
-.demo-credentials
-.edp-admin-credentials
-
-# Uploaded student documents (never commit)
-storage/
-storage-test/
+.panel-admin-credentials

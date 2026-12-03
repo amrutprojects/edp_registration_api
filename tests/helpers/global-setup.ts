@@ -1,22 +1,15 @@
-import 'reflect-metadata';
-import { assertTestDatabase } from './guard';
+import fs from 'node:fs';
+import path from 'node:path';
 
-/*
- * Once per test run: rebuild the isolated test database schema from the migrations, so every run
- * starts from exactly what production migrations produce.
- */
-export default async function globalSetup(): Promise<void> {
+/* Before all tests: the test database is brought up to date. It must be a database of its own, whose name says so. */
+export default async function setup(): Promise<void> {
   process.env.NODE_ENV = 'test';
-  const { env } = await import('../../src/config/env.config');
-  assertTestDatabase(env.DB_DATABASE);
-
-  const { AppDataSource } = await import('../../src/config/database.config');
-  await AppDataSource.initialize();
-  try {
-    await AppDataSource.query('DROP SCHEMA IF EXISTS public CASCADE');
-    await AppDataSource.query('CREATE SCHEMA public');
-    await AppDataSource.runMigrations({ transaction: 'each' });
-  } finally {
-    await AppDataSource.destroy();
-  }
+  const { env, projectRoot } = await import('../../src/config/env');
+  if (!/test/.test(env.DB_NAME)) throw new Error(`Refusing to run the tests on the database "${env.DB_NAME}"`);
+  if (!/test/.test(env.STORAGE_DIR)) throw new Error(`Refusing to run the tests on the storage "${env.STORAGE_DIR}"`);
+  fs.rmSync(path.resolve(projectRoot, env.STORAGE_DIR), { recursive: true, force: true });
+  const { migrate } = await import('../../src/db/migrate');
+  const { pool } = await import('../../src/db/pool');
+  await migrate();
+  await pool.end();
 }

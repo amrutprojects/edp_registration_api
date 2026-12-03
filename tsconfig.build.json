@@ -1,6 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "types": ["node"], "sourceMap": false },
-  "include": ["src", "scripts"],
-  "exclude": ["tests", "jest.config.ts", "**/*.test.ts"]
+  "compilerOptions": { "rootDir": "src", "sourceMap": false },
+  "include": ["src"]
 }
