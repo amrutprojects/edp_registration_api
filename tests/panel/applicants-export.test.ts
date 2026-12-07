@@ -98,8 +98,9 @@ async function exported(q: Record<string, string> = {}, token = admin.token) {
     book,
     applicants: applicants.records,
     header: applicants.header,
-    ids: applicants.records.map((r) => r['Applicant ID'] as string),
-    byId: new Map(applicants.records.map((r) => [r['Applicant ID'] as string, r])),
+    /* The file has no internal ID: each applicant is found by e-mail (one account per e-mail). */
+    emails: applicants.records.map((r) => r['Email'] as string),
+    byEmail: new Map(applicants.records.map((r) => [r['Email'] as string, r])),
     documents: sheet('Documents').records,
     history: sheet('Verification History').records,
     followUps: sheet('Follow-ups').records,
@@ -114,16 +115,16 @@ async function exported(q: Record<string, string> = {}, token = admin.token) {
 
 /* What the list shows with the same query, every page (100 a page). */
 async function listed(q: Record<string, string> = {}) {
-  const ids: string[] = [];
+  const emails: string[] = [];
   let total = 0;
   for (let page = 1; ; page++) {
     const res = await get(`/manage/applicants?${qs({ ...q, page: String(page), limit: '100' })}`, admin.token);
     expect(res.status).toBe(200);
-    ids.push(...(res.body.data as { id: string }[]).map((s) => s.id));
+    emails.push(...(res.body.data as { email: string }[]).map((s) => s.email));
     total = res.body.meta.total;
     if (page >= res.body.meta.totalPages) break;
   }
-  return { ids, total };
+  return { emails, total };
 }
 
 /* A moment as the export writes it, worked out on its own: India is UTC+05:30 all year. */
@@ -133,6 +134,7 @@ const ist = (d: Date | string) => {
 };
 const istAt = (d: Date | string) => `${ist(d).date} ${ist(d).time}`;
 
+const fullName = (s: { first_name: string; last_name: string }) => `${s.first_name} ${s.last_name}`;
 const verifyDocument = (a: TestApplication, code: string, verified: boolean) =>
   post(`/manage/applicants/${a.student.id}/documents/${code}/verify`, admin.token, { verified });
 const addFollowUp = (id: string, status: string, note?: string) =>
@@ -188,7 +190,7 @@ describe('GET /manage/applicants.xlsx', () => {
     const finalVerified = await makeApplication('FINAL_VERIFIED', { centre, by: admin });
     const inBatch = await makeApplication('IN_BATCH', { centre, by: admin, batch });
 
-    const { res, book, applicants, ids, byId, summary } = await exported();
+    const { res, book, applicants, emails, byEmail, summary } = await exported();
     expect(res.headers['content-type']).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const name = `EDP_All_Applicants_${ist(new Date()).date.split('/').reverse().join('-')}.xlsx`;
     expect(res.headers['content-disposition']).toBe(`attachment; filename="${name}"; filename*=UTF-8''${name}`);
@@ -198,10 +200,28 @@ describe('GET /manage/applicants.xlsx', () => {
     /* The heading row stays in view. */
     expect(book.xml('Applicants')).toContain('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>');
 
+    /* No Applicant ID or Registration Number column on any sheet, and neither value anywhere in the file. */
+    for (const sheet of SHEETS) {
+      expect(book.sheet(sheet)[0], sheet).not.toContain('Applicant ID');
+      expect(book.sheet(sheet)[0], sheet).not.toContain('Registration Number');
+    }
+    expect(book.text).not.toMatch(/Applicant ID|Registration Number/);
+    for (const id of [otp.id, fresh.id, draft.student.id, submitted.student.id, finalVerified.student.id, inBatch.student.id])
+      expect(book.text).not.toContain(id);
+    const numbers = await rows<{ registration_number: string }>(
+      `SELECT registration_number FROM applications WHERE registration_number IS NOT NULL`,
+    );
+    expect(numbers).toHaveLength(3);
+    for (const n of numbers) expect(book.text).not.toContain(n.registration_number);
+    /* The registration ID (EDP-…) stays, right after Sr. No. */
+    expect(book.sheet('Applicants')[0]!.slice(0, 2)).toEqual(['Sr. No.', 'Registration ID']);
+    for (const sheet of ['Documents', 'Verification History', 'Follow-ups'])
+      expect(book.sheet(sheet)[0]!.slice(0, 2), sheet).toEqual(['Applicant Registration ID', 'Applicant Name']);
+
     /* Count = rows = the list's total; each applicant once; in the list's order. */
     expect(applicants).toHaveLength(6);
-    expect(new Set(ids).size).toBe(6);
-    expect(ids).toEqual((await listed()).ids);
+    expect(new Set(emails).size).toBe(6);
+    expect(emails).toEqual((await listed()).emails);
     expect(summary).toMatchObject({
       'Exported by': 'Program Verifier',
       'Total applicants exported': 6,
@@ -210,23 +230,23 @@ describe('GET /manage/applicants.xlsx', () => {
     expect(book.sheet('Summary')).toContainEqual(['None: every applicant (Trash not included)']);
 
     /* Where each one is: the stage and review state the program records. */
-    const stageOf = (id: string) => {
-      const r = byId.get(id)!;
+    const stageOf = (email: string) => {
+      const r = byEmail.get(email)!;
       return [r['Current Application Stage'], r['Current Verification Stage'], r['Form Submission Status'], r['Batch Name']];
     };
-    expect(stageOf(otp.id)).toEqual(['Account created – OTP not verified', '-', 'Not submitted', '-']);
-    expect(stageOf(fresh.id)).toEqual(['OTP verified – form not started', '-', 'Not submitted', '-']);
-    expect(stageOf(draft.student.id)).toEqual(['Step 1 filled (Basic Details)', '-', 'Not submitted', '-']);
-    expect(stageOf(submitted.student.id)).toEqual(['Form submitted', 'Submitted: awaiting verification', 'Submitted', '-']);
-    expect(stageOf(finalVerified.student.id)).toEqual([
+    expect(stageOf(otp.email)).toEqual(['Account created – OTP not verified', '-', 'Not submitted', '-']);
+    expect(stageOf(fresh.email)).toEqual(['OTP verified – form not started', '-', 'Not submitted', '-']);
+    expect(stageOf(draft.student.email)).toEqual(['Step 1 filled (Basic Details)', '-', 'Not submitted', '-']);
+    expect(stageOf(submitted.student.email)).toEqual(['Form submitted', 'Submitted: awaiting verification', 'Submitted', '-']);
+    expect(stageOf(finalVerified.student.email)).toEqual([
       'Form submitted',
       'Final verified: waiting for a batch',
       'Submitted',
       '-',
     ]);
-    expect(stageOf(inBatch.student.id)).toEqual(['Form submitted', 'In a batch', 'Submitted', 'Nashik Batch 1']);
+    expect(stageOf(inBatch.student.email)).toEqual(['Form submitted', 'In a batch', 'Submitted', 'Nashik Batch 1']);
 
-    expect(byId.get(otp.id)).toMatchObject({
+    expect(byEmail.get(otp.email)).toMatchObject({
       'OTP Verification Status': 'Not verified',
       'OTP Verified Date': '-',
       'Registration ID': '-',
@@ -239,11 +259,10 @@ describe('GET /manage/applicants.xlsx', () => {
       'Mobile Number': otp.mobile,
     });
     const created = (await one<{ created_at: Date }>(`SELECT created_at FROM student_accounts WHERE id = $1`, [otp.id]))!;
-    expect(byId.get(otp.id)!['Account Created Date']).toBe(istAt(created.created_at));
+    expect(byEmail.get(otp.email)!['Account Created Date']).toBe(istAt(created.created_at));
     const p = await applicationOf(submitted);
-    expect(byId.get(submitted.student.id)).toMatchObject({
+    expect(byEmail.get(submitted.student.email)).toMatchObject({
       'Registration ID': p.registration_code,
-      'Registration Number': p.registration_number,
       'Step 1 Completion Status': 'Completed',
       'Step 2 Completion Status': 'Completed',
       'Form Submission Date': istAt(p.submitted_at!),
@@ -252,23 +271,23 @@ describe('GET /manage/applicants.xlsx', () => {
       'Final Verified By': '-',
     });
     const b = (await one<{ created_at: Date }>(`SELECT created_at FROM batches WHERE id = $1`, [batch]))!;
-    expect(byId.get(inBatch.student.id)!['Batch Assignment Date']).toBe(istAt(b.created_at));
+    expect(byEmail.get(inBatch.student.email)!['Batch Assignment Date']).toBe(istAt(b.created_at));
   });
 
   it('has every page: all the applicants, not the 25 of a page', async () => {
     await many(27, () => makeAccount());
-    const { applicants, ids, res } = await exported();
+    const { applicants, emails, res } = await exported();
     expect(res.headers['x-total-count']).toBe('27');
     expect(applicants).toHaveLength(27);
-    expect(new Set(ids).size).toBe(27);
+    expect(new Set(emails).size).toBe(27);
     expect(applicants.map((r) => r['Sr. No.'])).toEqual(Array.from({ length: 27 }, (_, i) => i + 1));
     /* The same applicants, in the same order, as the list's pages one after the other. */
     const pages: string[] = [];
     for (const page of [1, 2, 3]) {
       const res2 = await get(`/manage/applicants?page=${page}&limit=10`, admin.token);
-      pages.push(...(res2.body.data as { id: string }[]).map((s) => s.id));
+      pages.push(...(res2.body.data as { email: string }[]).map((s) => s.email));
     }
-    expect(ids).toEqual(pages);
+    expect(emails).toEqual(pages);
   });
 
   it('exports exactly what the list finds with the same filters, search and order', async () => {
@@ -296,17 +315,17 @@ describe('GET /manage/applicants.xlsx', () => {
 
     const queries: [Record<string, string>, string[] | null][] = [
       [{ search: 'Patil' }, null],
-      [{ name: 'Rahul' }, [rahul.student.id]],
-      [{ mobile: amit.student.mobile }, [amit.student.id]],
+      [{ name: 'Rahul' }, [rahul.student.email]],
+      [{ mobile: amit.student.mobile }, [amit.student.email]],
       [{ follow_up: 'NONE' }, null],
-      [{ follow_up: 'CALLED' }, [rahul.student.id]],
+      [{ follow_up: 'CALLED' }, [rahul.student.email]],
       [{ application_stage: 'AWAITING' }, null],
-      [{ application_stage: 'FINAL_VERIFIED' }, [amit.student.id]],
-      [{ application_stage: 'VERIFIED' }, [neha.id]],
+      [{ application_stage: 'FINAL_VERIFIED' }, [amit.student.email]],
+      [{ application_stage: 'VERIFIED' }, [neha.email]],
       [{ stage: 'SUBMITTED' }, null],
       [{ documents: 'VERIFIED' }, null],
       [{ final: 'NOT_VERIFIED' }, null],
-      [{ caste_id: otherCaste }, [amit.student.id]],
+      [{ caste_id: otherCaste }, [amit.student.email]],
       [{ centre_id: centre }, null],
       [{ sortBy: 'name', sortOrder: 'ASC' }, null],
       [{ sortBy: 'name', sortOrder: 'DESC' }, null],
@@ -317,20 +336,20 @@ describe('GET /manage/applicants.xlsx', () => {
     ];
     for (const [q, expected] of queries) {
       const list = await listed(q);
-      const { ids, res } = await exported(q);
-      expect(ids, JSON.stringify(q)).toEqual(list.ids);
+      const { emails, res } = await exported(q);
+      expect(emails, JSON.stringify(q)).toEqual(list.emails);
       expect(res.headers['x-total-count'], JSON.stringify(q)).toBe(String(list.total));
-      if (expected) expect(ids, JSON.stringify(q)).toEqual(expected);
+      if (expected) expect(emails, JSON.stringify(q)).toEqual(expected);
     }
     /* Narrowed, and in the order chosen. */
-    expect((await exported({ search: 'Patil' })).ids.sort()).toEqual([rahul.student.id, neha.id].sort());
+    expect((await exported({ search: 'Patil' })).emails.sort()).toEqual([rahul.student.email, neha.email].sort());
     expect((await exported({ sortBy: 'name', sortOrder: 'ASC' })).applicants.map((r) => r['First Name'])).toEqual([
       'Amit',
       'Neha',
       'Rahul',
       'Zoya',
     ]);
-    expect((await exported({ sortBy: 'name', sortOrder: 'DESC' })).ids[0]).toBe(zoya.student.id);
+    expect((await exported({ sortBy: 'name', sortOrder: 'DESC' })).emails[0]).toBe(zoya.student.email);
 
     /* The Summary names the filters as people read them. */
     const { summary } = await exported({ search: 'Patil', follow_up: 'NONE', caste_id: otherCaste, created_from: today });
@@ -367,9 +386,9 @@ describe('GET /manage/applicants.xlsx', () => {
     ).toBe(200);
     expect((await request('post', '/application/resubmit', r.student.token)).status).toBe(200);
 
-    const { byId, history } = await exported();
+    const { byEmail, history } = await exported();
     const p = await applicationOf(s);
-    expect(byId.get(s.student.id)).toMatchObject({
+    expect(byEmail.get(s.student.email)).toMatchObject({
       'Current Verification Stage': 'Final verified: waiting for a batch',
       'Documents Verification Status': 'Verified',
       'Documents Verified By': 'Program Verifier',
@@ -378,7 +397,7 @@ describe('GET /manage/applicants.xlsx', () => {
       'Final Verified By': 'Program Verifier',
       'Final Verification Date': istAt(p.final_verified_at!),
     });
-    expect(byId.get(r.student.id)).toMatchObject({ 'Current Verification Stage': 'Submitted: awaiting verification' });
+    expect(byEmail.get(r.student.email)).toMatchObject({ 'Current Verification Stage': 'Submitted: awaiting verification' });
 
     const audits = await rows<{ created_at: Date }>(
       `SELECT created_at FROM audit_logs WHERE resource_id = $1 AND action LIKE 'edp.document.%' ORDER BY id`,
@@ -390,7 +409,7 @@ describe('GET /manage/applicants.xlsx', () => {
     );
     const name = (code: string) =>
       one<{ name_en: string }>(`SELECT name_en FROM program_documents WHERE code = $1`, [code]).then((d) => d!.name_en);
-    const mine = history.filter((h) => h['Applicant ID'] === s.student.id);
+    const mine = history.filter((h) => h['Applicant Registration ID'] === p.registration_code);
     expect(
       mine.map((h) => [
         h['Verification Stage'],
@@ -418,9 +437,10 @@ describe('GET /manage/applicants.xlsx', () => {
     expect(mine.map((h) => h['Verification Date'])).toEqual([...audits, ...events].map((e) => istAt(e.created_at)));
     expect(mine.map((h) => h.Remarks).slice(-3)).toEqual(['-', 'Photo does not match', 'Checked again']);
     expect(new Set(mine.map((h) => h['Verified By']))).toEqual(new Set(['Program Verifier']));
-    expect(mine.every((h) => h['Applicant Registration ID'] === p.registration_code)).toBe(true);
+    expect(mine.every((h) => h['Applicant Name'] === fullName(s.student))).toBe(true);
 
-    const returned = history.filter((h) => h['Applicant ID'] === r.student.id);
+    const rCode = (await applicationOf(r)).registration_code;
+    const returned = history.filter((h) => h['Applicant Registration ID'] === rCode);
     expect(
       returned.map((h) => [h['Verification Action'], h['Previous Status'], h['New Status'], h['Verified By'], h.Remarks]),
     ).toEqual([
@@ -435,13 +455,15 @@ describe('GET /manage/applicants.xlsx', () => {
         'Resubmitted by the candidate',
         'Sent back to the candidate',
         'Submitted: awaiting verification',
-        `${r.student.first_name} ${r.student.last_name} (candidate)`,
+        `${fullName(r.student)} (candidate)`,
         '-',
       ],
     ]);
     /* Nothing invented: an applicant without any record has no history row. */
     const quiet = await makeApplication('SUBMITTED', { centre });
-    expect((await exported()).history.filter((h) => h['Applicant ID'] === quiet.student.id)).toEqual([]);
+    const quietCode = (await applicationOf(quiet)).registration_code;
+    expect(quietCode).toBeTruthy();
+    expect((await exported()).history.filter((h) => h['Applicant Registration ID'] === quietCode)).toEqual([]);
   });
 
   it('lists every document per applicant: uploaded or not, verified or not, never a file name, path or link', async () => {
@@ -477,7 +499,8 @@ describe('GET /manage/applicants.xlsx', () => {
       `SELECT code, name_en, required FROM program_documents WHERE deleted_at IS NULL`,
     );
     const nameOf = (c: string) => required.find((d) => d.code === c)!.name_en;
-    const ofS = documents.filter((d) => d['Applicant ID'] === s.student.id);
+    const sCode = (await applicationOf(s)).registration_code;
+    const ofS = documents.filter((d) => d['Applicant Registration ID'] === sCode);
     expect(ofS.map((d) => d['Document Name'])).toEqual([...codes, income, oldCode].map(nameOf));
     expect(ofS[0]).toMatchObject({
       'Upload Status': 'Yes',
@@ -501,7 +524,7 @@ describe('GET /manage/applicants.xlsx', () => {
     });
     expect(ofS.find((d) => d['Document Name'] === 'Old Marksheet')).toMatchObject({ 'Upload Status': 'Yes' });
     /* An applicant without a form: every document asked for now, none uploaded. */
-    const ofFresh = documents.filter((d) => d['Applicant ID'] === fresh.id);
+    const ofFresh = documents.filter((d) => d['Applicant Name'] === fullName(fresh));
     expect(ofFresh.map((d) => d['Document Name'])).toEqual([...codes, income].map(nameOf));
     expect(ofFresh.every((d) => d['Upload Status'] === 'No' && d['Applicant Registration ID'] === '-')).toBe(true);
 
@@ -534,8 +557,9 @@ describe('GET /manage/applicants.xlsx', () => {
         [code],
       ).then((o) => o!.name_en);
 
-    const { followUps, byId } = await exported();
-    expect(followUps.filter((f) => f['Applicant ID'] === s.student.id)).toEqual(
+    const { followUps, byEmail } = await exported();
+    const sCode = (await applicationOf(s)).registration_code;
+    expect(followUps.filter((f) => f['Applicant Registration ID'] === sCode)).toEqual(
       await Promise.all(
         (
           [
@@ -544,9 +568,8 @@ describe('GET /manage/applicants.xlsx', () => {
             ['FORM_FILLED', 'Line one\nLine two'],
           ] as const
         ).map(async ([code, note], i) => ({
-          'Applicant ID': s.student.id,
-          'Applicant Registration ID': (await applicationOf(s)).registration_code,
-          'Applicant Name': `${s.student.first_name} ${s.student.last_name}`,
+          'Applicant Registration ID': sCode,
+          'Applicant Name': fullName(s.student),
           'Follow-up Status': await label(code),
           'Follow-up Date': ist(saved[i]!.created_at).date,
           'Follow-up Time': ist(saved[i]!.created_at).time,
@@ -556,14 +579,14 @@ describe('GET /manage/applicants.xlsx', () => {
         })),
       ),
     );
-    expect(byId.get(s.student.id)).toMatchObject({
+    expect(byEmail.get(s.student.email)).toMatchObject({
       'Follow-up Status': await label('FORM_FILLED'),
       'Last Follow-up Date': istAt(saved[2]!.created_at),
       'Last Follow-up By': 'Program Verifier',
       'Last Follow-up Notes': 'Line one\nLine two',
     });
-    expect(followUps.filter((f) => f['Applicant ID'] === quiet.id)).toEqual([]);
-    expect(byId.get(quiet.id)).toMatchObject({
+    expect(followUps.filter((f) => f['Applicant Name'] === fullName(quiet))).toEqual([]);
+    expect(byEmail.get(quiet.email)).toMatchObject({
       'Follow-up Status': 'Not followed up yet',
       'Last Follow-up Date': '-',
       'Last Follow-up By': '-',
@@ -589,8 +612,8 @@ describe('GET /manage/applicants.xlsx', () => {
     await setData(s, { score: 0 });
     expect((await addFollowUp(s.student.id, 'CALLED', '-2+3')).status).toBe(201);
 
-    const { byId, book, followUps } = await exported();
-    expect(byId.get(s.student.id)).toMatchObject({
+    const { byEmail, book, followUps } = await exported();
+    expect(byEmail.get(s.student.email)).toMatchObject({
       'First Name': 'अमित',
       'Last Name': 'शिंदे',
       'Father Name': '=HYPERLINK("http://evil.example","click")',
@@ -633,9 +656,9 @@ describe('GET /manage/applicants.xlsx', () => {
     await pool.query(`UPDATE student_accounts SET deleted_at = now() WHERE id = $1`, [deleted.id]);
 
     const asViewer = await exported({}, viewer.token);
-    expect(asViewer.ids).toEqual([kept.student.id]);
+    expect(asViewer.emails).toEqual([kept.student.email]);
     expect(asViewer.summary['Exported by']).toBe('Read Only');
-    expect((await exported()).ids).toEqual([kept.student.id]);
+    expect((await exported()).emails).toEqual([kept.student.email]);
 
     expect((await get('/manage/applicants.xlsx')).status).toBe(401);
     expect((await get('/manage/applicants.xlsx', kept.student.token)).status).toBe(401);
@@ -644,7 +667,7 @@ describe('GET /manage/applicants.xlsx', () => {
     expect((await get('/manage/applicants.xlsx', viewer.token)).status).toBe(401);
     /* Applicant IDs given by the browser are not taken: only the query of the list. */
     expect((await get(`/manage/applicants.xlsx?ids=${UNKNOWN_ID}`, admin.token)).status).toBe(200);
-    expect((await exported({ ids: trashed.id } as Record<string, string>)).ids).toEqual([kept.student.id]);
+    expect((await exported({ ids: trashed.id } as Record<string, string>)).emails).toEqual([kept.student.email]);
   });
 
   it('is named for the day in India', () => {

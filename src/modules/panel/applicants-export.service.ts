@@ -174,9 +174,7 @@ function applicantsSheet(students: ExportStudentRow[], fieldsAnswers: ReturnType
   const columns = fieldColumns(fields, answers);
   const header = [
     'Sr. No.',
-    'Applicant ID',
     'Registration ID',
-    'Registration Number',
     ...columns.map((f) => f.labelEn),
     'Account Created Date',
     'OTP Verification Status',
@@ -207,9 +205,7 @@ function applicantsSheet(students: ExportStudentRow[], fieldsAnswers: ReturnType
     const submitted = s.status === 'SUBMITTED';
     return [
       i + 1,
-      s.id,
       orMissing(s.registration_code),
-      orMissing(s.registration_number),
       ...columns.map((f) => orMissing(answers[i]!.get(f.key))),
       dateTimeOf(s.created_at),
       s.verified_at ? 'Verified' : 'Not verified',
@@ -240,8 +236,8 @@ function applicantsSheet(students: ExportStudentRow[], fieldsAnswers: ReturnType
   return { name: 'Applicants', rows: [header.map(heading), ...body], freezeRows: 1 };
 }
 
-/* Who an applicant is in the sheets after the first: ID, registration ID, name. */
-const who = (s: ExportStudentRow): XlsxValue[] => [s.id, orMissing(s.registration_code), s.full_name];
+/* Who an applicant is in the sheets after the first: registration ID and name. */
+const who = (s: ExportStudentRow): XlsxValue[] => [orMissing(s.registration_code), s.full_name];
 
 function documentsSheet(program: Program, students: ExportStudentRow[], related: Related): XlsxSheet {
   const files = groupBy(related.files, (f) => f.application_id);
@@ -258,7 +254,6 @@ function documentsSheet(program: Program, students: ExportStudentRow[], related:
       const check = file ? checks.get(`${s.application_id}/${file.document_code}`) : undefined;
       body.push([
         ...who(s),
-        orMissing(s.registration_number),
         d.nameEn,
         d.required ? 'Mandatory' : 'Optional',
         yesNo(!!file),
@@ -270,10 +265,8 @@ function documentsSheet(program: Program, students: ExportStudentRow[], related:
     }
   }
   const header = [
-    'Applicant ID',
     'Applicant Registration ID',
     'Applicant Name',
-    'Registration Number',
     'Document Name',
     'Mandatory / Optional',
     'Upload Status',
@@ -356,7 +349,6 @@ function historySheet(program: Program, students: ExportStudentRow[], related: R
     body.push(...entries.map(([, , row]) => row));
   }
   const header = [
-    'Applicant ID',
     'Applicant Registration ID',
     'Applicant Name',
     'Verification Stage',
@@ -385,7 +377,6 @@ function followUpsSheet(students: ExportStudentRow[], related: Related): XlsxShe
     ]),
   );
   const header = [
-    'Applicant ID',
     'Applicant Registration ID',
     'Applicant Name',
     'Follow-up Status',
