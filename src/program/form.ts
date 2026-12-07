@@ -164,6 +164,11 @@ export async function referenceNames(program: Program, form: Form, db: Db = pool
     [form.centre_id ?? '', form.district_id ?? ''],
     db,
   ))!;
+  return namesOf(program, form, row);
+}
+
+/* The same, given the names of the form's centre and district (read once for many forms, e.g. by an export). */
+export function namesOf(program: Program, form: Form, row: { centre: string | null; district: string | null }) {
   const choice = (key: string, kind: string) => (form[key] ? (program.optionName(kind, form[key]) ?? form[key]) : null);
   /* Typed, unless it was given choices of its own: shown as given. */
   const taluka = program.field('taluka');

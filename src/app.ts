@@ -36,7 +36,7 @@ export function createApp(): Express {
       origin: (origin, cb) => cb(null, !origin || env.corsOrigins.includes(origin)),
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', REQUEST_ID_HEADER],
-      exposedHeaders: [REQUEST_ID_HEADER, 'Content-Disposition'],
+      exposedHeaders: [REQUEST_ID_HEADER, 'Content-Disposition', 'X-Total-Count'],
       maxAge: 600,
     }),
   );

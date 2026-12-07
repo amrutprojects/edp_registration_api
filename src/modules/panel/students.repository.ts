@@ -1,12 +1,12 @@
 import { env } from '../../config/env';
-import { one, rows } from '../../db/pool';
+import { one, rows, type Db } from '../../db/pool';
 import { offset } from '../../lib/paging';
 import { STAGES, type ApprovalFilter, type Stage } from '../../program/constants';
 import { DOCUMENT_COUNTS } from '../../program/document-checks';
 import { FILTER_COLUMNS, FILTER_JOINS, filterSql, type FilterRow } from '../../program/filters';
 import { REVIEW_COLUMNS, REVIEW_CONDITION, REVIEW_JOINS, REVIEW_STATE_SQL, type ReviewRow } from '../../program/verification';
 import { followUpLabel } from './follow-ups.service';
-import type { StudentListQuery } from './students.schemas';
+import type { StudentExportQuery, StudentListQuery } from './students.schemas';
 
 /* The SQL of the student list and its counts, over student_accounts `a` and its application `p` (may be missing). */
 
@@ -31,7 +31,7 @@ const approvalSql = (filter: ApprovalFilter): string => ` AND ${REVIEW_CONDITION
 
 const isStage = (v: string): v is Stage => v in STAGES;
 
-function conditions(q: StudentListQuery, params: unknown[]): string {
+function conditions(q: StudentExportQuery, params: unknown[]): string {
   const add = (v: unknown) => `$${params.push(v)}`;
   let where = filterSql(q, params);
   const at = q.application_stage;
@@ -51,7 +51,7 @@ function conditions(q: StudentListQuery, params: unknown[]): string {
 }
 
 /* The list's order: by name (A–Z or Z–A, then newest first), or by when the account was created. */
-const orderOf = (q: StudentListQuery) => {
+const orderOf = (q: StudentExportQuery) => {
   const direction = q.sortOrder === 'ASC' ? 'ASC' : 'DESC';
   return q.sortBy === 'name'
     ? `lower(a.full_name) ${direction}, a.created_at DESC, a.id`
@@ -148,3 +148,64 @@ export const countStudents = () =>
        ON fu.account_id = a.id
      WHERE a.deleted_at IS NULL AND a.manage_deleted_at IS NULL GROUP BY 1, 2, 3`,
   );
+
+/* A student as the export of the list has them: the account, the form as stored, where it is, and the latest follow-up. */
+export interface ExportStudentRow extends ReviewRow {
+  id: string;
+  full_name: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  mobile: string;
+  stage: Stage;
+  created_at: Date;
+  verified_at: Date | null;
+  last_login_at: Date | null;
+  /* null = the form is not started. */
+  application_id: string | null;
+  status: 'DRAFT' | 'SUBMITTED' | null;
+  data: Record<string, unknown> | null;
+  aadhaar_last4: string | null;
+  basic_completed_at: Date | null;
+  main_completed_at: Date | null;
+  submitted_at: Date | null;
+  registration_code: string | null;
+  registration_number: string | null;
+  documents_verified_at: Date | null;
+  documents_verified_by_name: string | null;
+  /* When the student's batch was made: its students are fixed then (they join it with it). */
+  batch_created_at: Date | null;
+  follow_up_status: string | null;
+  follow_up_label: string | null;
+  follow_up_note: string | null;
+  follow_up_at: Date | null;
+  follow_up_by: string | null;
+}
+
+/*
+ * Every student the list's filters, search and follow-up filter find (every page; never the Trash), in the list's order: for
+ * GET /manage/applicants.xlsx. The same conditions and order as findStudents, so the export is what the list shows.
+ */
+export function findAllStudents(q: StudentExportQuery, db: Db): Promise<ExportStudentRow[]> {
+  const params: unknown[] = [];
+  const where = conditions(q, params);
+  return rows<ExportStudentRow>(
+    `SELECT a.id, a.full_name, a.first_name, a.last_name, a.email, a.mobile, ${STAGE} AS stage, a.created_at, a.verified_at,
+            a.last_login_at, p.id AS application_id, p.status, p.data, p.aadhaar_last4, p.basic_completed_at, p.main_completed_at,
+            p.submitted_at, p.registration_code, p.registration_number, p.documents_verified_at,
+            dvu.name AS documents_verified_by_name, ${REVIEW_COLUMNS}, bt.created_at AS batch_created_at,
+            fu.status AS follow_up_status, fu.label AS follow_up_label, fu.note AS follow_up_note, fu.created_at AS follow_up_at,
+            fu.by AS follow_up_by
+     FROM ${PEOPLE}
+     LEFT JOIN panel_users dvu ON dvu.id = p.documents_verified_by${REVIEW_JOINS}
+     LEFT JOIN LATERAL (
+       SELECT f.status, ${followUpLabel('f')} AS label, f.note, f.created_at, u.name AS by
+       FROM follow_ups f LEFT JOIN panel_users u ON u.id = f.panel_user_id
+       WHERE f.account_id = a.id ORDER BY f.seq DESC LIMIT 1
+     ) fu ON true
+     WHERE a.deleted_at IS NULL AND a.manage_deleted_at IS NULL${where}
+     ORDER BY ${orderOf(q)}`,
+    params,
+    db,
+  );
+}

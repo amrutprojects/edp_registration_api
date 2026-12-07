@@ -5,9 +5,11 @@ import { AppError } from '../../http/errors';
 import { audit } from '../../services/audit';
 import { panelOf } from '../../http/auth';
 import { ok } from '../../http/respond';
+import { XLSX_MIME } from '../../lib/xlsx';
+import { sendApplicantsWorkbook } from './applicants-export.service';
 import { STUDENT_NOT_FOUND, studentParams } from './common';
 import { IN_A_BATCH } from './students.repository';
-import { studentListQuery } from './students.schemas';
+import { studentExportQuery, studentListQuery } from './students.schemas';
 import { filters, listStudents, student, summary } from './students.service';
 
 export const studentsApi = new Api('Panel: students');
@@ -46,6 +48,20 @@ api.get(
     const { items, meta } = await listStudents(query);
     ok(res, items, undefined, meta);
   },
+);
+
+api.get(
+  '/manage/applicants.xlsx',
+  {
+    auth: 'panel',
+    summary:
+      'Every applicant the list finds with the same filters, search and order (all pages; never the Trash) as an Excel workbook ' +
+      '(EDP_All_Applicants_<date>.xlsx): sheets Applicants, Documents, Verification History, Follow-ups and Summary; ' +
+      'X-Total-Count = applicants exported',
+    file: XLSX_MIME,
+    query: studentExportQuery,
+  },
+  ({ res, query }) => sendApplicantsWorkbook(res, query, panelOf(res)),
 );
 
 api.get(

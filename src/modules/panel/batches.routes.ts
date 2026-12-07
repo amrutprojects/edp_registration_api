@@ -1,6 +1,8 @@
 import { Api } from '../../http/api';
 import { panelOf } from '../../http/auth';
 import { created, ok } from '../../http/respond';
+import { XLSX_MIME } from '../../lib/xlsx';
+import { sendBatchWorkbook } from './batch-export.service';
 import { batchListQuery, batchParams, batchRunBody, createBatchBody, updateBatchBody } from './batches.schemas';
 import { batch, createBatch, endBatch, listBatches, startBatch, updateBatch } from './batches.service';
 
@@ -40,6 +42,20 @@ api.get(
   '/manage/batches/:id',
   { auth: 'panel', summary: 'One batch with its students', returns: 'BatchDetail', params: batchParams, notFound: NOT_FOUND },
   async ({ res, params }) => ok(res, await batch(params.id)),
+);
+
+api.get(
+  '/manage/batches/:id/students.xlsx',
+  {
+    auth: 'panel',
+    summary:
+      'The batch and all its students as an Excel workbook (<batch name>_Students.xlsx): every active field of the form, ' +
+      'any other one they answered, and per document Yes / No (uploaded or not)',
+    file: XLSX_MIME,
+    params: batchParams,
+    notFound: NOT_FOUND,
+  },
+  ({ res, params }) => sendBatchWorkbook(res, params.id),
 );
 
 api.patch(

@@ -56,6 +56,10 @@ export const studentListQuery = panelListQuery(['createdAt', 'name'] as const).e
 });
 export type StudentListQuery = z.infer<typeof studentListQuery>;
 
+/* The export of the list (GET /manage/applicants.xlsx): the same filters, search and order, every page. */
+export const studentExportQuery = studentListQuery.omit({ page: true, limit: true });
+export type StudentExportQuery = z.infer<typeof studentExportQuery>;
+
 /* The end date may not be before the start date (checked apart: the documentation needs the query as a plain object). */
 export function checkDates(q: Pick<StudentListQuery, 'created_from' | 'created_to'>): void {
   if (q.created_from && q.created_to && q.created_to < q.created_from)

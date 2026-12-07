@@ -14,6 +14,8 @@ const ENDPOINTS: [method: string, path: string, auth: 'public' | 'panel' | 'admi
   ['get', '/manage/dashboard', 'panel'],
   ['get', '/manage/filters', 'panel'],
   ['get', '/manage/applicants', 'panel'],
+  /* Every applicant the list's filters find, as an Excel workbook. */
+  ['get', '/manage/applicants.xlsx', 'panel'],
   ['get', '/manage/applicants/:id', 'panel'],
   ['post', '/manage/applicants/:id/final-verify', 'admin'],
   ['post', '/manage/applicants/final-verify-selected', 'admin'],
@@ -35,6 +37,7 @@ const ENDPOINTS: [method: string, path: string, auth: 'public' | 'panel' | 'admi
   ['get', '/manage/batches', 'panel'],
   ['post', '/manage/batches', 'admin'],
   ['get', '/manage/batches/:id', 'panel'],
+  ['get', '/manage/batches/:id/students.xlsx', 'panel'],
   ['patch', '/manage/batches/:id', 'admin'],
   ['post', '/manage/batches/:id/start', 'admin'],
   ['post', '/manage/batches/:id/end', 'admin'],
@@ -68,10 +71,10 @@ beforeAll(async () => {
 afterAll(closeDatabase);
 
 describe('who may call the panel', () => {
-  it('has the 44 endpoints of the panel, each with its guard', () => {
+  it('has the 46 endpoints of the panel, each with its guard', () => {
     const sorted = (list: string[][]) => list.map((e) => e.join(' ')).sort();
     expect(sorted(declared().map((e) => [e.method, e.path, e.auth]))).toEqual(sorted(ENDPOINTS));
-    expect(ENDPOINTS).toHaveLength(44);
+    expect(ENDPOINTS).toHaveLength(46);
   });
 
   it.each(ENDPOINTS.filter(([, , auth]) => auth !== 'public'))('%s %s needs a panel session', async (method, path) => {
@@ -105,6 +108,7 @@ describe('who may call the panel', () => {
       '/manage/dashboard',
       '/manage/filters',
       '/manage/applicants',
+      '/manage/applicants.xlsx',
       `/manage/applicants/${student.id}`,
       `/manage/applicants/${student.id}/follow-ups`,
       `/manage/applicants/${student.id}/documents/PHOTO/file`,
