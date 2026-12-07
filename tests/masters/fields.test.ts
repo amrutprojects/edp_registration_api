@@ -225,8 +225,10 @@ describe('POST /manage/fields', () => {
       { field: 'body.x_blood_group', message: 'Select a valid Blood Group' },
     ]);
     expect(await errors(1, { x_blood_group: 'O+' })).toEqual([]);
-    /* It is not one of the program's lists. */
-    expect(((await get(admin, '/masters')).body.data as unknown[]).length).toBe(12);
+    /* It is not one of the lists of Masters (12 of the program, 1 of the panel). */
+    const lists = (await get(admin, '/masters')).body.data as { kind: string }[];
+    expect(lists).toHaveLength(13);
+    expect(lists.map((l) => l.kind)).not.toContain('FIELD:x_blood_group');
   });
 
   it('says what is wrong, field by field', async () => {

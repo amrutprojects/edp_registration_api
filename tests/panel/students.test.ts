@@ -13,7 +13,7 @@ import {
   type TestApplication,
   type TestPanelUser,
 } from '../helpers/factory';
-import { applicationRow, audits, detailsOf, fieldsOf, get, post, put, UNKNOWN_ID } from './helpers';
+import { applicationRow, audits, detailsOf, fieldsOf, get, patch, post, put, UNKNOWN_ID } from './helpers';
 
 afterAll(closeDatabase);
 
@@ -104,7 +104,7 @@ describe('counts, filters and the list', () => {
     await pool.query(`UPDATE program_options SET is_active = false WHERE kind = 'CASTE' AND code = 'C04'`);
     await pool.query(`UPDATE districts SET is_active = false WHERE code = 'AKO'`);
     const data = (await get('/manage/filters', viewer.token)).body.data;
-    expect(Object.keys(data).sort()).toEqual(['categories', 'centres', 'districts', 'stages', 'technologies']);
+    expect(Object.keys(data).sort()).toEqual(['categories', 'centres', 'districts', 'follow_ups', 'stages', 'technologies']);
     /* The technologies by name, in their order. */
     expect(data.technologies[0]).toEqual({
       id: await optionId('TECHNOLOGY', 'T01'),
@@ -379,7 +379,7 @@ describe('counts, filters and the list', () => {
   it('refuses wrong filters with the field that is wrong', async () => {
     const bad = await list(
       viewer.token,
-      '?mobile=abc&district_id=x&caste_id=x&technology_id=x&centre_id=x&documents=MAYBE&final=x&stage=x&application_stage=SUBMITTED&follow_up=x&approval=x&page=0&limit=101&sortBy=email',
+      '?mobile=abc&district_id=x&caste_id=x&technology_id=x&centre_id=x&documents=MAYBE&final=x&stage=x&application_stage=SUBMITTED&approval=x&page=0&limit=101&sortBy=email',
     );
     expect(bad.status).toBe(422);
     expect(fieldsOf(bad)).toEqual(
@@ -391,7 +391,6 @@ describe('counts, filters and the list', () => {
         'district_id',
         'documents',
         'final',
-        'follow_up',
         'limit',
         'mobile',
         'page',
@@ -407,6 +406,10 @@ describe('counts, filters and the list', () => {
     expect(fieldsOf(await list(viewer.token, `?name=${'x'.repeat(101)}`))).toEqual(['query.name']);
     /* What the database would refuse is refused here, never a 500. */
     expect(fieldsOf(await list(viewer.token, '?search=a%00b&name=%00'))).toEqual(['query.name', 'query.search']);
+    /* A follow-up status is a code of a list that changes: an unknown one finds nobody, one that cannot be a code is refused. */
+    expect((await list(viewer.token, '?follow_up=x')).body.meta.total).toBe(0);
+    expect(fieldsOf(await list(viewer.token, `?follow_up=a%00b`))).toEqual(['query.follow_up']);
+    expect(fieldsOf(await list(viewer.token, `?follow_up=${'x'.repeat(121)}`))).toEqual(['query.follow_up']);
     expect(fieldsOf(await list(viewer.token, '?page=1e300'))).toEqual(['query.page']);
     /* Unknown parameters are ignored. */
     expect((await list(viewer.token, '?colour=red')).status).toBe(200);
@@ -743,9 +746,12 @@ describe('follow-ups', () => {
   });
 
   it('check the status and the note', async () => {
+    /* The note's length first, then whether the status is one of the list. */
     expect(detailsOf(await post(url(), admin.token, { status: 'MAYBE', note: 'x'.repeat(1001) }))).toEqual([
-      { field: 'body.status', message: 'Choose a follow-up status' },
       { field: 'body.note', message: 'Note must be at most 1000 characters' },
+    ]);
+    expect(detailsOf(await post(url(), admin.token, { status: 'MAYBE' }))).toEqual([
+      { field: 'body.status', message: 'Choose a follow-up status' },
     ]);
     expect(detailsOf(await post(url(), admin.token, {}))).toEqual([
       { field: 'body.status', message: 'Choose a follow-up status' },
@@ -780,5 +786,128 @@ describe('follow-ups', () => {
     expect((await get(url(), admin.token)).body.data).toEqual([
       expect.objectContaining({ status: 'FORM_FILLED', note: 'Done', by: gone.name }),
     ]);
+  });
+});
+
+describe('follow-up statuses are the list Masters → Follow-up status', () => {
+  let admin: TestPanelUser;
+  let student: { id: string };
+  const LIST = '/manage/masters/FOLLOW_UP_STATUS';
+
+  beforeAll(async () => {
+    await resetDatabase();
+    admin = await makePanelUser('ADMIN');
+    student = await makeAccount();
+  });
+  const url = () => `/manage/applicants/${student.id}/follow-ups`;
+  const entry = async (name: string) =>
+    ((await get(`${LIST}?search=${encodeURIComponent(name)}`, admin.token)).body.data as { id: string; in_use: boolean }[])[0]!;
+
+  it('offers a status added to the list; it is found, counted and shown by its current name', async () => {
+    const added = await post(LIST, admin.token, { name_en: 'Not reachable' });
+    expect(added.status).toBe(201);
+    expect(added.body.data).toMatchObject({ code: 'Not reachable', is_active: true, in_use: false });
+    const filters = (await get('/manage/filters', admin.token)).body.data as { follow_ups: { name: string }[] };
+    expect(filters.follow_ups.map((s) => s.name)).toEqual([
+      'Pending follow-up',
+      'Follow-up call',
+      'Second follow-up',
+      'Form filled',
+      'Not reachable',
+    ]);
+
+    expect((await post(url(), admin.token, { status: 'Not reachable', note: 'Phone off' })).status).toBe(201);
+    expect((await entry('Not reachable')).in_use).toBe(true);
+    expect(await ids(admin.token, `?follow_up=${encodeURIComponent('Not reachable')}`)).toEqual([student.id]);
+    expect(await ids(admin.token, '?follow_up=CALLED')).toEqual([]);
+    expect((await get('/manage/summary', admin.token)).body.data.follow_ups).toEqual({
+      NONE: 0,
+      PENDING: 0,
+      CALLED: 0,
+      SECOND_CALL: 0,
+      FORM_FILLED: 0,
+      'Not reachable': 1,
+    });
+
+    /* A rename changes the name shown, never the code kept. */
+    await patch(`${LIST}/${added.body.data.id}`, admin.token, { name_en: 'Unreachable' });
+    const [row] = (await list(admin.token)).body.data as Row[];
+    expect(row!.follow_up).toMatchObject({ status: 'Not reachable', status_label: 'Unreachable', note: 'Phone off' });
+  });
+
+  it('refuses a status that is switched off or not in the list; a deleted one keeps its name in the history', async () => {
+    const { id } = await entry('Unreachable');
+    expect((await patch(`${LIST}/${id}`, admin.token, { is_active: false })).status).toBe(200);
+    for (const status of ['Not reachable', 'NOPE', '']) {
+      const res = await post(url(), admin.token, { status });
+      expect([status, res.status, fieldsOf(res)]).toEqual([status, 422, ['body.status']]);
+    }
+    await pool.query(`UPDATE program_options SET deleted_at = now() WHERE id = $1`, [id]);
+    expect((await get(url(), admin.token)).body.data).toEqual([
+      expect.objectContaining({ status: 'Not reachable', status_label: 'Unreachable' }),
+    ]);
+    expect((await get('/manage/filters', admin.token)).body.data.follow_ups).toHaveLength(4);
+  });
+});
+
+describe('sort, and the days the account was created', () => {
+  let admin: TestPanelUser;
+  let zoya: { id: string };
+  let anu: { id: string };
+  let mira: { id: string };
+
+  beforeAll(async () => {
+    await resetDatabase();
+    admin = await makePanelUser('ADMIN');
+    zoya = await makeAccount({ first_name: 'Zoya', last_name: 'Khan' });
+    anu = await makeAccount({ first_name: 'anu', last_name: 'Patil' });
+    mira = await makeAccount({ first_name: 'Mira', last_name: 'Shah' });
+    /* 1 Nov 00:30, 2 Nov 15:30 and 3 Nov 23:30 in India (the first is still 31 Oct in UTC, the last already 3 Nov 18:00). */
+    for (const [s, at] of [
+      [zoya, '2026-10-31T19:00:00Z'],
+      [anu, '2026-11-02T10:00:00Z'],
+      [mira, '2026-11-03T18:00:00Z'],
+    ] as const)
+      await pool.query(`UPDATE student_accounts SET created_at = $2 WHERE id = $1`, [s.id, at]);
+  });
+
+  const order = async (query: string) => {
+    const res = await list(admin.token, query);
+    expect([query, res.status]).toEqual([query, 200]);
+    return (res.body.data as Row[]).map((r) => r.id);
+  };
+
+  it('sorts by name A–Z and Z–A whatever the case, and by date old or new first (the default)', async () => {
+    expect(await order('?sortBy=name&sortOrder=ASC')).toEqual([anu.id, mira.id, zoya.id]);
+    expect(await order('?sortBy=name&sortOrder=DESC')).toEqual([zoya.id, mira.id, anu.id]);
+    expect(await order('?sortBy=createdAt&sortOrder=ASC')).toEqual([zoya.id, anu.id, mira.id]);
+    expect(await order('')).toEqual([mira.id, anu.id, zoya.id]);
+  });
+
+  it('keeps the accounts created on the days chosen, where the program is run, both days included', async () => {
+    expect(await order('?created_from=2026-11-01&created_to=2026-11-01')).toEqual([zoya.id]);
+    expect(await order('?created_from=2026-11-02')).toEqual([mira.id, anu.id]);
+    expect(await order('?created_to=2026-11-02')).toEqual([anu.id, zoya.id]);
+    expect(await order('?created_from=2026-11-03&created_to=2026-11-03')).toEqual([mira.id]);
+    expect(await order('?created_from=2026-11-04')).toEqual([]);
+    expect(await order('?created_from=&created_to=')).toHaveLength(3);
+    expect((await list(admin.token, '?created_from=2026-11-02&sortBy=name&sortOrder=ASC')).body.meta.total).toBe(2);
+  });
+
+  it('refuses a day that is not one, an end before the start, and an unknown sort', async () => {
+    const bad = await list(admin.token, '?created_from=2026-02-30&created_to=03-11-2026');
+    expect([bad.status, detailsOf(bad)]).toEqual([
+      422,
+      [
+        { field: 'query.created_from', message: 'Start date must be a real date' },
+        { field: 'query.created_to', message: 'End date must be a date (YYYY-MM-DD)' },
+      ],
+    ]);
+    const reversed = await list(admin.token, '?created_from=2026-11-03&created_to=2026-11-01');
+    expect([reversed.status, detailsOf(reversed)]).toEqual([
+      422,
+      [{ field: 'query.created_to', message: 'End date cannot be before the start date' }],
+    ]);
+    expect((await list(admin.token, '?sortBy=email')).status).toBe(422);
   });
 });

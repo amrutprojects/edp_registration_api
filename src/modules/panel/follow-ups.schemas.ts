@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import { hasControlChars } from '../../lib/text';
-import { FOLLOW_UP_STATUS, type FollowUpStatus } from '../../program/constants';
 
 const NOTE_MAX = 1000;
-const STATUSES = Object.keys(FOLLOW_UP_STATUS) as [FollowUpStatus, ...FollowUpStatus[]];
+export const CHOOSE_STATUS = 'Choose a follow-up status';
 
 export const followUpBody = z
   .object({
-    status: z.enum(STATUSES, { errorMap: () => ({ message: 'Choose a follow-up status' }) }),
+    /* The code of an active entry of Masters → Follow-up status (the service checks it is one). */
+    status: z
+      .string({ required_error: CHOOSE_STATUS, invalid_type_error: CHOOSE_STATUS })
+      .trim()
+      .min(1, CHOOSE_STATUS)
+      .max(120, CHOOSE_STATUS),
     /* Blank = none; line breaks are kept. */
     note: z
       .string({ invalid_type_error: 'Note must be text' })

@@ -28,7 +28,7 @@ api.get(
   {
     auth: 'panel',
     summary: "The choices of the student list's filters",
-    returns: '{ districts, categories, centres, stages }',
+    returns: '{ districts, categories, technologies, centres, stages, follow_ups: { code, name, is_active }[] }',
   },
   async ({ res }) => ok(res, await filters()),
 );
@@ -37,7 +37,8 @@ api.get(
   '/manage/applicants',
   {
     auth: 'panel',
-    summary: 'Every portal account, newest first, with its form, review state and latest follow-up',
+    summary:
+      'Every portal account, newest first (sortBy=name for A–Z / Z–A; created_from / created_to: days the account was created), with its form, review state and latest follow-up',
     returns: 'Applicant[], with meta { page, limit, total, totalPages }',
     query: studentListQuery,
   },

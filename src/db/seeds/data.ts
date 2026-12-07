@@ -208,6 +208,13 @@ export const OPTIONS: Record<string, SeedOption[]> = {
     ['T11', 'Blockchain', null],
     ['T12', 'Office Process Automation (OPA)', null],
   ],
+  /* The panel's follow-up statuses (Masters → Dropdown lists → Follow-up status); also added by migration 0002. */
+  FOLLOW_UP_STATUS: [
+    ['PENDING', 'Pending follow-up', null],
+    ['CALLED', 'Follow-up call', null],
+    ['SECOND_CALL', 'Second follow-up', null],
+    ['FORM_FILLED', 'Form filled', null],
+  ],
 };
 
 /* The documents of step 3, in the portal's order. */

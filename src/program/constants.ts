@@ -95,13 +95,14 @@ export const STAGES = {
 } as const;
 export type Stage = keyof typeof STAGES;
 
-export const FOLLOW_UP_STATUS = {
-  PENDING: 'Pending follow-up',
-  CALLED: 'Follow-up call',
-  SECOND_CALL: 'Second follow-up',
-  FORM_FILLED: 'Form filled',
-} as const;
-export type FollowUpStatus = keyof typeof FOLLOW_UP_STATUS;
+/*
+ * The follow-up statuses are a list of the Masters (Dropdown lists → Follow-up status): the program team adds, renames,
+ * switches off and deletes them. A follow-up keeps the choice's code; a deleted one still shows its name.
+ */
+export const FOLLOW_UP_KIND = 'FOLLOW_UP_STATUS';
+/* The lists of the panel itself, not of the form, with their names. */
+export const PANEL_KINDS: readonly { kind: string; name: string }[] = [{ kind: FOLLOW_UP_KIND, name: 'Follow-up status' }];
+export const isPanelKind = (kind: string) => PANEL_KINDS.some((k) => k.kind === kind);
 
 /* ---------------------------------------------------------------------------------------------------------- verification */
 

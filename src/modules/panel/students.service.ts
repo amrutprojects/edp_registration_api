@@ -5,10 +5,9 @@ import { pageMeta } from '../../lib/paging';
 import {
   APPLICATION_STAGES,
   APPROVAL_FILTERS,
-  FOLLOW_UP_STATUS,
+  FOLLOW_UP_KIND,
   STAGES,
   type ApprovalFilter,
-  type FollowUpStatus,
   type Stage,
 } from '../../program/constants';
 import { allVerified, documentChecks, documentList, storedFiles } from '../../program/document-checks';
@@ -28,24 +27,28 @@ import {
 } from './common';
 import { followUpDto } from './follow-ups.service';
 import { countStudents, findStudents } from './students.repository';
-import type { StudentListQuery } from './students.schemas';
+import { checkDates, type StudentListQuery } from './students.schemas';
 
 /* What the panel sees of the students: the counts, the list with its filters, and one student in full. */
 
 const zeros = <T extends string>(keys: readonly T[]) => Object.fromEntries(keys.map((k) => [k, 0])) as Record<T, number>;
 const keysOf = <T extends string>(of: Record<T, string>) => Object.keys(of) as T[];
 
-/* Students per stage, per current follow-up status (NONE = not followed up yet) and per review state; never narrowed by filters. */
+/*
+ * Students per stage, per current follow-up status (every status of Masters → Follow-up status, NONE = not followed up yet,
+ * and a deleted status some still have) and per review state; never narrowed by filters.
+ */
 export async function summary() {
+  const [program, counted] = await Promise.all([loadProgram(), countStudents()]);
   const counts = zeros<Stage>(keysOf(STAGES));
-  const followUps = zeros<FollowUpStatus | 'NONE'>(['NONE', ...keysOf(FOLLOW_UP_STATUS)]);
+  const followUps = zeros<string>(['NONE', ...program.allOf(FOLLOW_UP_KIND).map((o) => o.code)]);
   /* Where the submitted forms are: awaiting verification, with the candidate, final verified, in a batch. */
   const approvals = zeros<ApprovalFilter>(APPROVAL_FILTERS);
   let total = 0;
-  for (const r of await countStudents()) {
+  for (const r of counted) {
     total += r.n;
     counts[r.stage] += r.n;
-    followUps[r.follow_up] += r.n;
+    followUps[r.follow_up] = (followUps[r.follow_up] ?? 0) + r.n;
     if (r.approval) approvals[r.approval] += r.n;
   }
   const stages = keysOf(STAGES).map((code) => ({ code, label: STAGES[code], count: counts[code] }));
@@ -61,10 +64,13 @@ export async function filters() {
     /* Also a switched-off one: forms that chose it can still be found. */
     technologies: program.allOf('TECHNOLOGY').map((o) => ({ id: o.id, name: shownName(o) })),
     stages: keysOf(APPLICATION_STAGES).map((code) => ({ code, label: APPLICATION_STAGES[code] })),
+    /* Masters → Follow-up status, in its order; only the active ones can be given to a student now. */
+    follow_ups: program.allOf(FOLLOW_UP_KIND).map((o) => ({ code: o.code, name: o.nameEn, is_active: o.isActive })),
   };
 }
 
 export async function listStudents(q: StudentListQuery, trash = false) {
+  checkDates(q);
   const { items, total } = await findStudents(q, trash);
   return {
     items: items.map((r) => {
@@ -90,7 +96,13 @@ export async function listStudents(q: StudentListQuery, trash = false) {
         /* The student's own last activity; what the panel changes does not count. */
         last_activity_at: r.last_activity_at,
         follow_up: r.follow_up_status
-          ? followUpDto({ status: r.follow_up_status, note: r.follow_up_note, created_at: r.follow_up_at!, by: r.follow_up_by })
+          ? followUpDto({
+              status: r.follow_up_status,
+              status_label: r.follow_up_label ?? r.follow_up_status,
+              note: r.follow_up_note,
+              created_at: r.follow_up_at!,
+              by: r.follow_up_by,
+            })
           : null,
         /* Submitted, with the panel (not sent back to the candidate), no final verification yet, every document verified. */
         can_verify: r.status === 'SUBMITTED' && !r.final_verified_at && !r.returned_at && allVerified(documents),

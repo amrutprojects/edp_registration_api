@@ -1,9 +1,11 @@
+import { env } from '../../config/env';
 import { one, rows } from '../../db/pool';
 import { offset } from '../../lib/paging';
-import { STAGES, type ApprovalFilter, type FollowUpStatus, type Stage } from '../../program/constants';
+import { STAGES, type ApprovalFilter, type Stage } from '../../program/constants';
 import { DOCUMENT_COUNTS } from '../../program/document-checks';
 import { FILTER_COLUMNS, FILTER_JOINS, filterSql, type FilterRow } from '../../program/filters';
 import { REVIEW_COLUMNS, REVIEW_CONDITION, REVIEW_JOINS, REVIEW_STATE_SQL, type ReviewRow } from '../../program/verification';
+import { followUpLabel } from './follow-ups.service';
 import type { StudentListQuery } from './students.schemas';
 
 /* The SQL of the student list and its counts, over student_accounts `a` and its application `p` (may be missing). */
@@ -39,8 +41,22 @@ function conditions(q: StudentListQuery, params: unknown[]): string {
   if (q.approval) where += approvalSql(q.approval);
   if (q.follow_up === 'NONE') where += ` AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.account_id = a.id)`;
   else if (q.follow_up) where += ` AND ${FOLLOW_UP} = ${add(q.follow_up)}`;
+  /* Days where the program is run: from the start of the first to the end of the last. */
+  if (q.created_from || q.created_to) {
+    const zone = add(env.APP_TIMEZONE);
+    if (q.created_from) where += ` AND a.created_at >= (${add(q.created_from)}::date)::timestamp AT TIME ZONE ${zone}`;
+    if (q.created_to) where += ` AND a.created_at < (${add(q.created_to)}::date + 1)::timestamp AT TIME ZONE ${zone}`;
+  }
   return where;
 }
+
+/* The list's order: by name (A–Z or Z–A, then newest first), or by when the account was created. */
+const orderOf = (q: StudentListQuery) => {
+  const direction = q.sortOrder === 'ASC' ? 'ASC' : 'DESC';
+  return q.sortBy === 'name'
+    ? `lower(a.full_name) ${direction}, a.created_at DESC, a.id`
+    : `a.created_at ${direction}, a.id`;
+};
 
 export interface StudentRow extends ReviewRow, FilterRow {
   id: string;
@@ -60,7 +76,8 @@ export interface StudentRow extends ReviewRow, FilterRow {
   last_activity_at: Date;
   uploaded: number;
   verified: number;
-  follow_up_status: FollowUpStatus | null;
+  follow_up_status: string | null;
+  follow_up_label: string | null;
   follow_up_note: string | null;
   follow_up_at: Date | null;
   follow_up_by: string | null;
@@ -78,7 +95,7 @@ export async function findStudents(q: StudentListQuery, trash = false): Promise<
   const params: unknown[] = [];
   const where = conditions(q, params);
   const trashCondition = trash ? 'a.manage_deleted_at IS NOT NULL' : 'a.manage_deleted_at IS NULL';
-  const order = `a.created_at ${q.sortOrder === 'ASC' ? 'ASC' : 'DESC'}, a.id`;
+  const order = orderOf(q);
   const pageParams = [...params];
   const limit = `LIMIT $${pageParams.push(q.limit)} OFFSET $${pageParams.push(offset(q))}`;
   const [count, items] = await Promise.all([
@@ -91,7 +108,8 @@ export async function findStudents(q: StudentListQuery, trash = false): Promise<
               p.status, p.basic_completed_at, p.main_completed_at, p.submitted_at, p.centre_id, p.registration_number,
               greatest(a.created_at, a.verified_at, a.last_login_at, p.student_active_at) AS last_activity_at,
               dc.uploaded, dc.verified,
-              fu.status AS follow_up_status, fu.note AS follow_up_note, fu.created_at AS follow_up_at, fu.by AS follow_up_by,
+              fu.status AS follow_up_status, fu.label AS follow_up_label, fu.note AS follow_up_note, fu.created_at AS follow_up_at,
+              fu.by AS follow_up_by,
               ${FILTER_COLUMNS}, ${REVIEW_COLUMNS},
               (SELECT r.created_at FROM application_returns r WHERE r.application_id = p.id AND r.resubmitted_at IS NULL)
                 AS returned_at,
@@ -99,7 +117,7 @@ export async function findStudents(q: StudentListQuery, trash = false): Promise<
        FROM page JOIN student_accounts a ON a.id = page.id ${APPLICATION}
        ${FILTER_JOINS}${REVIEW_JOINS}${DOCUMENT_COUNTS}
        LEFT JOIN LATERAL (
-         SELECT f.status, f.note, f.created_at, u.name AS by
+         SELECT f.status, ${followUpLabel('f')} AS label, f.note, f.created_at, u.name AS by
          FROM follow_ups f LEFT JOIN panel_users u ON u.id = f.panel_user_id
          WHERE f.account_id = a.id ORDER BY f.seq DESC LIMIT 1
        ) fu ON true
@@ -112,7 +130,8 @@ export async function findStudents(q: StudentListQuery, trash = false): Promise<
 
 export interface SummaryRow {
   stage: Stage;
-  follow_up: FollowUpStatus | 'NONE';
+  /* A code of Masters → Follow-up status, or NONE. */
+  follow_up: string;
   /* null = not submitted. */
   approval: ApprovalFilter | null;
   n: number;

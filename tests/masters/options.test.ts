@@ -37,7 +37,7 @@ const add = async (kind: string, body: object) => {
 };
 
 describe('GET /manage/masters', () => {
-  it('lists the lists of the form, in order, with how many entries each has', async () => {
+  it('lists the lists of the form, then those of the panel, in order, with how many entries each has', async () => {
     const res = await get(admin, '/masters');
     expect(res.status).toBe(200);
     const kinds = res.body.data as { kind: string; name: string }[];
@@ -54,7 +54,14 @@ describe('GET /manage/masters', () => {
       ['CGPA_SCALE', 'CGPA Scale'],
       ['QUALIFICATION_CLASS', 'Class / Division'],
       ['TECHNOLOGY', 'Technology'],
+      ['FOLLOW_UP_STATUS', 'Follow-up status'],
     ]);
+    expect(kinds.find((k) => k.kind === 'FOLLOW_UP_STATUS')).toMatchObject({
+      count: 4,
+      active: 4,
+      can_add: true,
+      can_delete: true,
+    });
     expect(kinds.find((k) => k.kind === 'GENDER')).toEqual({
       kind: 'GENDER',
       name: 'Gender',

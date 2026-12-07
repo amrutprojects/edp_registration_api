@@ -5,9 +5,12 @@ import {
   FIELD_KIND,
   fieldOptionKind,
   FIXED_KINDS,
+  FOLLOW_UP_KIND,
   isLinkedKind,
+  isPanelKind,
   isProgramKind,
   ORDER_MAX,
+  PANEL_KINDS,
   PROGRAM_KINDS,
 } from '../../program/constants';
 import { loadProgram, optionsKind, optionValue, type ProgramField } from '../../program/masters';
@@ -36,10 +39,10 @@ const CODE_MAX = 120;
 const fieldKeyOf = (kind: string) =>
   kind.startsWith(OWN) ? kind.slice(OWN.length) : Object.keys(FIELD_KIND).find((key) => FIELD_KIND[key] === kind)!;
 
-/* A list of the program, or the choices of a field that has its own; anything else does not exist. */
+/* A list of the program or of the panel, or the choices of a field that has its own; anything else does not exist. */
 async function assertKind(db: Db, kind: string): Promise<void> {
   if (!KIND_RE.test(kind)) throw AppError.validation([{ field: 'params.kind', message: 'Unknown list' }]);
-  if (isProgramKind(kind)) return;
+  if (isProgramKind(kind) || isPanelKind(kind)) return;
   const field = kind.startsWith(OWN)
     ? await one<Pick<ProgramField, 'key' | 'type' | 'isCustom'>>(
         `SELECT key, type, is_custom AS "isCustom" FROM program_fields WHERE key = $1 AND deleted_at IS NULL`,
@@ -65,12 +68,16 @@ interface OptionRow {
 }
 
 /*
- * in_use: a form that is not deleted holds the choice (`key` = the parameter with its field's key), also among several
- * (CHECKBOXES). One scan for a page.
+ * in_use: a form that is not deleted holds the choice (`key()` adds the parameter with its field's key), also among several
+ * (CHECKBOXES); a follow-up status: a follow-up has it. One scan for a page.
  */
-const select = (kind: string, key: string) => `SELECT o.id, o.kind, o.code, o.name_en, o.name_mr, o.display_order, o.is_active,
-    o.is_system, (${isLinkedKind(kind) ? 'o.id::text' : 'o.code'} IN (
-      SELECT c FROM applications p, chosen_values(p.data ->> ${key}::text) c WHERE p.deleted_at IS NULL)) AS in_use
+const inUse = (kind: string, key: () => string) =>
+  kind === FOLLOW_UP_KIND
+    ? `(o.code IN (SELECT f.status FROM follow_ups f))`
+    : `(${isLinkedKind(kind) ? 'o.id::text' : 'o.code'} IN (
+      SELECT c FROM applications p, chosen_values(p.data ->> ${key()}::text) c WHERE p.deleted_at IS NULL))`;
+const select = (kind: string, key: () => string) => `SELECT o.id, o.kind, o.code, o.name_en, o.name_mr, o.display_order, o.is_active,
+    o.is_system, ${inUse(kind, key)} AS in_use
   FROM program_options o`;
 
 const optionDto = (o: OptionRow) => ({
@@ -86,9 +93,10 @@ const optionDto = (o: OptionRow) => ({
 });
 
 async function getOption(db: Db, kind: string, id: string): Promise<OptionRow> {
+  const params: unknown[] = [kind, id];
   const row = await one<OptionRow>(
-    `${select(kind, '$3')} WHERE o.kind = $1 AND o.id = $2 AND o.deleted_at IS NULL`,
-    [kind, id, fieldKeyOf(kind)],
+    `${select(kind, () => `$${params.push(fieldKeyOf(kind))}`)} WHERE o.kind = $1 AND o.id = $2 AND o.deleted_at IS NULL`,
+    params,
     db,
   );
   if (!row) throw AppError.notFound('Entry not found in this list');
@@ -193,15 +201,18 @@ export async function addChoices(db: Db, fieldKey: string, choices: NewOptionBod
 }
 
 export const optionsService = {
-  /* The program's lists, with how many entries each has. The choices of a field that has its own are edited from the field. */
+  /*
+   * The program's lists, then the panel's (Follow-up status), with how many entries each has. The choices of a field that has
+   * its own are edited from the field.
+   */
   async kinds() {
     const program = await loadProgram();
-    return PROGRAM_KINDS.map((kind) => {
+    return [...PROGRAM_KINDS, ...PANEL_KINDS.map((k) => k.kind)].map((kind) => {
       const all = program.allOf(kind);
       const fixed = FIXED_KINDS.includes(kind);
       return {
         kind,
-        name: program.label(fieldKeyOf(kind)),
+        name: PANEL_KINDS.find((k) => k.kind === kind)?.name ?? program.label(fieldKeyOf(kind)),
         count: all.length,
         active: all.filter((o) => o.isActive).length,
         can_add: !fixed,
@@ -221,7 +232,7 @@ export const optionsService = {
       where += ` AND (o.name_en ILIKE ${n} OR o.name_mr ILIKE ${n} OR o.code ILIKE ${n})`;
     }
     const total = (await one<{ n: number }>(`SELECT count(*) AS n FROM program_options o WHERE ${where}`, params))!.n;
-    const key = `$${params.push(fieldKeyOf(kind))}`;
+    const key = () => `$${params.push(fieldKeyOf(kind))}`;
     const sort = q.sortBy === 'name' ? 'lower(o.name_en)' : 'o.display_order';
     const items = await rows<OptionRow>(
       `${select(kind, key)} WHERE ${where} ORDER BY ${sort} ${q.sortOrder}, lower(o.name_en), o.id
